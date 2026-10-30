@@ -1299,6 +1299,24 @@ button:disabled {
 }
 .tour-panel button:hover:not(:disabled) { transform: none; }
 .tour-tabs button { flex: 1; }
+/* Organizers (and the admin) only -- the Upload, Review and Config tabs, Submit to AC,
+   the config buttons: a green checkerboard sets them apart from what every member sees.
+   Text shadows keep the label readable over the checks. */
+.tour-panel button.org {
+  background: repeating-conic-gradient(#2f5222 0% 25%, #182c10 0% 50%) 50% / 12px 12px;
+  border: 1px solid #9fd27f;
+  color: #e4f5d6;
+  text-shadow: 0 1px 2px #000;
+}
+.tour-panel button.org.on {
+  background: repeating-conic-gradient(#8cc56a 0% 25%, #5d8a45 0% 50%) 50% / 12px 12px;
+  color: #fff;
+}
+.tour-panel button.org:hover:not(:disabled) {
+  background: repeating-conic-gradient(#c3eaa8 0% 25%, #9ccf7c 0% 50%) 50% / 12px 12px;
+  color: #10180c;
+  text-shadow: 0 1px 1px rgba(255, 255, 255, 0.6);
+}
 .tour-panel .tour-card {
   width: 100%;
   text-transform: none;
@@ -1322,6 +1340,31 @@ button:disabled {
   border: 1px solid #6a9651 !important; text-transform: none; }
 
 /* Explanations at the top of each tournament page. */
+/* Config: the tournament form. */
+.tour-field { display: flex; flex-direction: column; gap: 4px; color: #cfe6bd; font-size: 0.9rem; }
+.tour-field select, .tour-field input { align-self: flex-start; }
+.tour-check { flex-direction: row; align-items: center; gap: 8px; }
+.tour-day {
+  border: 1px solid #3d5a2e;
+  border-radius: 6px;
+  padding: 8px 14px 12px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tour-day legend { color: #cfe6bd; padding: 0 6px; }
+.tour-game { margin-bottom: 0; }
+.tour-game > span:first-child { min-width: 5rem; }
+.tour-field select {
+  background: #10180c;
+  color: #fff;
+  border: 1px solid #6a9651;
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-size: 1rem;
+}
+
 .tour-help {
   background: rgba(106, 150, 81, 0.12);
   border-left: 3px solid #6a9651;

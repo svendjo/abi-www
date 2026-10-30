@@ -1,6 +1,6 @@
 // The Tournament tab: organizers photograph every card at a tournament (Upload),
-// finish the cards the worker couldn't (Review), and everyone signed in sees the
-// per-day ranking (Standings). See abi-server/tournament.py for the routes; nothing
+// finish the cards the worker couldn't (Review), and set up their branch's tournaments
+// (Config); everyone signed in sees the per-day ranking (Standings). See abi-server/tournament.py for the routes; nothing
 // here reads a card -- the photo goes straight to S3 and the worker reads it.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiBase } from './config';
@@ -51,22 +51,30 @@ const Triplet = ({ r }) => (
 
 function Tournament({ token, onSignIn }) {
   const [list, setList] = useState(null);
-  const [organizer, setOrganizer] = useState(false);
+  const [organizer, setOrganizer] = useState(false);   // an organizer or the admin
   const [tid, setTid] = useState(picked.tid);
   const [page, setPage] = useState('standings');
   const [needsReview, setNeedsReview] = useState(0);
   const [error, setError] = useState(null);
 
+  const load = useCallback(() => post('list', token).then((body) => {
+    setList(body.tournaments);
+    setOrganizer(body.organizer);
+    return body;
+  }), [token]);
+
   useEffect(() => {
     if (!token) return;
-    post('list', token).then((body) => {
-      setList(body.tournaments);
-      setOrganizer(body.organizer);
-      if (body.organizer) setPage('upload');
-    }).catch((e) => setError(e.message));
-  }, [token]);
+    load().then((body) => { if (body.organizer) setPage('upload'); })
+      .catch((e) => setError(e.message));
+  }, [token, load]);
 
   const tournament = useMemo(() => (list || []).find((t) => t.id === tid), [list, tid]);
+  // Whether this member runs the picked tournament: the admin runs every one, an
+  // organizer only their own branch's. Everyone else sees Standings only.
+  const runs = !!(tournament && tournament.organizer);
+  // Config needs no tournament picked; Upload and Review need one this member runs.
+  const shown = (page === 'config' && organizer) || runs ? page : 'standings';
 
   if (!token) {
     return (
@@ -78,7 +86,7 @@ function Tournament({ token, onSignIn }) {
   }
   if (error) return <div className="tour-panel"><p className="tour-error">{error}</p></div>;
   if (!list) return <div className="tour-panel"><p>Loading…</p></div>;
-  if (!list.length) return <div className="tour-panel"><p>No tournaments yet.</p></div>;
+  if (!list.length && !organizer) return <div className="tour-panel"><p>No tournaments yet.</p></div>;
 
   return (
     <div className="tour-panel">
@@ -91,24 +99,29 @@ function Tournament({ token, onSignIn }) {
       </div>
       {organizer && (
       <div className="tour-tabs" role="tablist">
-        {organizer && (
+        {runs && (
           <>
-            <button type="button" className={page === 'upload' ? 'on' : ''} onClick={() => setPage('upload')}>Upload</button>
-            <button type="button" className={page === 'review' ? 'on' : ''} onClick={() => setPage('review')}>
+            <button type="button" className={`org${page === 'upload' ? ' on' : ''}`} title="Organizers only"
+                    onClick={() => setPage('upload')}>Upload</button>
+            <button type="button" className={`org${page === 'review' ? ' on' : ''}`} title="Organizers only"
+                    onClick={() => setPage('review')}>
               Review{needsReview ? ` (${needsReview})` : ''}
             </button>
           </>
         )}
-        <button type="button" className={page === 'standings' ? 'on' : ''} onClick={() => setPage('standings')}>Standings</button>
+        <button type="button" className={shown === 'standings' ? 'on' : ''} onClick={() => setPage('standings')}>Standings</button>
+        <button type="button" className={`org${page === 'config' ? ' on' : ''}`} title="Organizers only"
+                onClick={() => setPage('config')}>Config</button>
       </div>
       )}
-      {tournament && page === 'upload' && (
+      {shown === 'config' && <Config token={token} onChanged={() => load().catch(() => {})} />}
+      {tournament && shown === 'upload' && (
         <Upload key={tournament.id} token={token} tournament={tournament} onCounts={setNeedsReview} />
       )}
-      {tournament && page === 'review' && (
+      {tournament && shown === 'review' && (
         <Review token={token} tournament={tournament} onCounts={setNeedsReview} />
       )}
-      {tournament && page === 'standings' && <Standings token={token} tournament={tournament} organizer={organizer} />}
+      {tournament && shown === 'standings' && <Standings token={token} tournament={tournament} organizer={runs} />}
     </div>
   );
 }
@@ -540,7 +553,8 @@ function SubmitToAC({ token, tournament }) {
 
   return (
     <div className="tour-row">
-      <button type="button" onClick={() => setAsking(true)} disabled={busy}>
+      <button type="button" className="org" title="Organizers only" onClick={() => setAsking(true)}
+              disabled={busy}>
         {busy ? 'Submitting…' : 'Submit double game to AC'}
       </button>
       {asking && (
@@ -576,6 +590,202 @@ function SubmitToAC({ token, tournament }) {
           {done.flags.length ? ` AC flagged ${done.flags.length} thing(s) to check.` : ''}
         </p>
       )}
+    </div>
+  );
+}
+
+// --- Config -------------------------------------------------------------------------
+
+// A new tournament: the organizer adds the name and the date; the rest is the usual day.
+const blankTournament = (branch) => ({
+  name: '', branch, throwaway: false, days: [{
+    day: 1, date: '', players: 1, games: [
+      { number: 1, type: 'single' }, { number: 2, type: 'single' }, { number: 3, type: 'double' },
+    ],
+  }],
+});
+
+// While no game has a card, days and games are simply numbered in order. Once one has,
+// numbers are where its cards are stored, so they stay put and new ones count on.
+const renumber = (days) => {
+  let n = 0;
+  return days.map((d, i) => ({ ...d, day: i + 1, games: d.games.map((g) => ({ ...g, number: ++n })) }));
+};
+
+const nextDate = (date) => {
+  if (!date) return '';
+  const d = new Date(`${date}T12:00:00`);
+  d.setDate(d.getDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
+
+function Config({ token, onChanged }) {
+  const [data, setData] = useState(null);
+  const [editing, setEditing] = useState(null);   // {id, form}; id null for a new one
+  const [error, setError] = useState(null);
+
+  const load = useCallback(() => {
+    post('config/list', token).then(setData).catch((e) => setError(e.message));
+  }, [token]);
+  useEffect(load, [load]);
+
+  const done = () => { setEditing(null); load(); onChanged(); };
+
+  if (error) return <p className="tour-error">{error}</p>;
+  if (!data) return <p>Loading…</p>;
+  if (editing) {
+    return (
+      <ConfigEditor token={token} id={editing.id} initial={editing.form} admin={data.admin}
+                    branches={data.branches} onDone={done} onCancel={() => setEditing(null)} />
+    );
+  }
+  return (
+    <div className="tour-page">
+      <div className="tour-help">
+        <p>Set up your branch&rsquo;s tournaments: its <strong>name</strong>, its <strong>days</strong>,
+          and the <strong>games</strong> played on each. Once a game has a card, that game and the
+          tournament&rsquo;s first date are fixed, and the tournament can&rsquo;t be deleted.</p>
+      </div>
+      <div className="tour-row">
+        <button type="button" className="org" onClick={() => setEditing({ id: null, form: blankTournament(data.branch) })}>
+          New tournament
+        </button>
+      </div>
+      {data.tournaments.length ? (
+        <ul className="tour-cards">
+          {data.tournaments.map((t) => (
+            <li key={t.id}>
+              <button type="button" className="tour-card" onClick={() => setEditing({ id: t.id, form: t })}>
+                <strong>{t.name}</strong> <span className="tour-faint">{t.branch} · {t.days[0].date}
+                  {' · '}{t.days.length} day{t.days.length === 1 ? '' : 's'}
+                  {' · '}{t.days.reduce((a, d) => a + d.games.length, 0)} games</span>
+                {t.locked && <span className="tour-pill read">has cards</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="tour-faint">No tournaments yet.</p>}
+    </div>
+  );
+}
+
+function ConfigEditor({ token, id, initial, admin, branches, onDone, onCancel }) {
+  const [form, setForm] = useState(() => ({
+    name: initial.name, branch: initial.branch, throwaway: !!initial.throwaway,
+    days: initial.days.map((d) => ({ ...d, games: d.games.map((g) => ({ ...g })) })),
+  }));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const locked = !!initial.locked;   // some game has a card
+  const dayHasCards = (d) => d.games.some((g) => g.has_cards);
+
+  const setDays = (days) => setForm((f) => ({ ...f, days: locked ? days : renumber(days) }));
+  const setDay = (i, fields) => setDays(form.days.map((d, j) => (j === i ? { ...d, ...fields } : d)));
+  const maxGame = () => Math.max(0, ...form.days.flatMap((d) => d.games.map((g) => g.number)));
+  const addGame = (i) => setDay(i, { games: [...form.days[i].games, { number: maxGame() + 1, type: 'single' }] });
+  const setGame = (i, n, fields) => setDay(i, {
+    games: form.days[i].games.map((g) => (g.number === n ? { ...g, ...fields } : g)),
+  });
+  const removeGame = (i, n) => setDay(i, { games: form.days[i].games.filter((g) => g.number !== n) });
+  const addDay = () => {
+    const last = form.days[form.days.length - 1];
+    setDays([...form.days, {
+      day: Math.max(0, ...form.days.map((d) => d.day)) + 1, date: nextDate(last && last.date),
+      players: 1, games: [{ number: maxGame() + 1, type: 'single' }],
+    }]);
+  };
+
+  const save = () => {
+    setBusy(true); setError(null);
+    post('config/save', token, { tournament: id, config: JSON.stringify(form) })
+      .then(onDone).catch((e) => setError(e.message)).finally(() => setBusy(false));
+  };
+  const remove = () => {
+    setConfirmDelete(false); setBusy(true); setError(null);
+    post('config/delete', token, { tournament: id })
+      .then(onDone).catch((e) => setError(e.message)).finally(() => setBusy(false));
+  };
+
+  return (
+    <div className="tour-page">
+      <h3 className="tour-h3">{id ? `Edit ${initial.name}` : 'New tournament'}</h3>
+      <label className="tour-field">Name
+        <input className="tour-input wide" value={form.name} placeholder="e.g. 2027 Seattle Vinbalut"
+               onChange={(e) => setForm({ ...form, name: e.target.value })} />
+      </label>
+      {id && <p className="tour-faint">Id {id}: renaming keeps it.</p>}
+      <label className="tour-field">Branch
+        <select value={form.branch} disabled={!admin || locked}
+                onChange={(e) => setForm({ ...form, branch: e.target.value })}>
+          {(branches.includes(form.branch) ? branches : [form.branch, ...branches]).map((b) => (
+            <option key={b} value={b}>{b}</option>
+          ))}
+        </select>
+      </label>
+      <label className="tour-field tour-check">
+        <input type="checkbox" checked={form.throwaway}
+               onChange={(e) => setForm({ ...form, throwaway: e.target.checked })} />
+        Throwaway card: Standings may drop each player&rsquo;s worst game of the day
+      </label>
+
+      {form.days.map((d, i) => (
+        <fieldset key={d.day} className="tour-day">
+          <legend>Day {d.day}</legend>
+          <div className="tour-row">
+            <label className="tour-field">Date
+              <input type="date" className="tour-input wide" value={d.date}
+                     disabled={locked && i === 0} onChange={(e) => setDay(i, { date: e.target.value })} />
+            </label>
+            <label className="tour-field">Players
+              <select value={d.players} disabled={dayHasCards(d)}
+                      onChange={(e) => setDay(i, { players: Number(e.target.value) })}>
+                <option value={1}>Individual</option>
+                <option value={2}>Team of two</option>
+              </select>
+            </label>
+            {form.days.length > 1 && !dayHasCards(d) && (
+              <button type="button" className="tour-remove" title="Remove this day"
+                      onClick={() => setDays(form.days.filter((_, j) => j !== i))}>✕ day</button>
+            )}
+          </div>
+          {d.games.map((g) => (
+            <div key={g.number} className="tour-row tour-game">
+              <span>Game {g.number}</span>
+              <select value={g.type} disabled={g.has_cards} aria-label={`Game ${g.number} type`}
+                      onChange={(e) => setGame(i, g.number, { type: e.target.value })}>
+                <option value="single">single</option>
+                <option value="double">double</option>
+              </select>
+              {g.has_cards ? <span className="tour-faint">has cards</span> : (
+                <button type="button" className="tour-remove" title="Remove this game"
+                        onClick={() => removeGame(i, g.number)}>✕</button>
+              )}
+            </div>
+          ))}
+          <button type="button" className="tour-add" onClick={() => addGame(i)}>+ Game</button>
+        </fieldset>
+      ))}
+      <button type="button" className="tour-add" onClick={addDay}>+ Day</button>
+
+      {error && <p className="tour-error">{error}</p>}
+      <div className="tour-row">
+        <button type="button" className="org" onClick={save} disabled={busy || !form.name.trim()}>
+          {busy ? 'Saving…' : 'Save'}
+        </button>
+        <button type="button" onClick={onCancel} disabled={busy}>Cancel</button>
+        {id && !locked && (confirmDelete ? (
+          <>
+            <span className="tour-note">Delete {initial.name}?</span>
+            <button type="button" className="tour-remove" onClick={remove} disabled={busy}>Yes, delete</button>
+            <button type="button" onClick={() => setConfirmDelete(false)}>No</button>
+          </>
+        ) : (
+          <button type="button" className="tour-remove" onClick={() => setConfirmDelete(true)} disabled={busy}>
+            Delete tournament
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
