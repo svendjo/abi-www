@@ -3,6 +3,7 @@ import './App.css';
 import { apiBase } from './config';
 import Tournament from './Tournament';
 import { CameraButton } from './PhotoButtons';
+import { downloadIBF, downloadXLSX } from './download';
 import matrixTL from './assets/background-matrix-tl.jpg';
 import matrixTR from './assets/background-matrix-tr.jpg';
 
@@ -126,15 +127,6 @@ async function errorMessage(response, fallback) {
   return fallback;
 }
 
-function csvCell(value) {
-  const s = value === '' || value == null ? '' : String(value);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
-function gridToCSV(grid) {
-  return grid.map((row) => row.map(csvCell).join(',')).join('\n') + '\n';
-}
-
 // The edit grid holds every cell as a string ('' for blank); convert integer cells
 // back to numbers so a submitted correction matches the shape of a server-read grid
 // (numbers for scores/points, 'x'/'-' and labels left as text). Used to promote the
@@ -152,16 +144,6 @@ function toGridValue(v) {
 // (5) and Points (7) columns take a real 0 / negative and get no bubble.
 const STRIKE_COLS = new Set([1, 2, 3, 4, 6]);
 
-function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-}
 
 // Heavier outline around the S0:J7 block -- the Score (S) and Jackpot (J) columns,
 // from the header row 0 down through the Balut row 7. (Cells are named column letter
@@ -853,23 +835,9 @@ function App() {
     );
   };
 
-  // .ibf = "International Balut Format" -- the plain-text scorecard export. It is
-  // literally just CSV (see gridToCSV), so the file is saved double-extensioned as
-  // `.ibf.csv`: the name shows off the format, while the trailing .csv keeps it
-  // opening straight into an editor or spreadsheet instead of prompting for an app.
-  const downloadIBF = () => {
-    downloadBlob(new Blob([gridToCSV(grid)], { type: 'text/csv;charset=utf-8;' }), 'scorecard.ibf.csv');
-  };
-
-  const downloadXLSX = async () => {
-    // Load SheetJS on demand so it isn't in the main bundle (Excel is rarely used).
-    const mod = await import('xlsx');
-    const XLSX = mod.default || mod;
-    const ws = XLSX.utils.aoa_to_sheet(grid);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Scorecard');
-    XLSX.writeFile(wb, 'scorecard.xlsx');
-  };
+  // .ibf = "International Balut Format" -- the plain-text scorecard export (see download.js).
+  const downloadScorecardIBF = () => downloadIBF(grid, 'scorecard');
+  const downloadScorecardXLSX = () => downloadXLSX(grid, 'scorecard', 'Scorecard');
 
   const submitCorrection = async () => {
     setSubmitState('saving');
@@ -1202,8 +1170,8 @@ function App() {
                     <button type="button" className="result-secondary" onClick={closeResult}>
                       Close
                     </button>
-                    <button type="button" onClick={downloadIBF}>.ibf</button>
-                    <button type="button" onClick={downloadXLSX}>.xlsx</button>
+                    <button type="button" onClick={downloadScorecardIBF}>.ibf</button>
+                    <button type="button" onClick={downloadScorecardXLSX}>.xlsx</button>
                   </div>
                 </section>
               </div>

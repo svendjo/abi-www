@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiBase } from './config';
 import { CameraButton, PhotosButton } from './PhotoButtons';
+import { downloadIBF, downloadXLSX } from './download';
 
 const T = `${apiBase}/tournament`;
 const ROWS = [1, 2, 3, 4, 5, 6, 7];
@@ -455,6 +456,27 @@ function UprightPhoto({ src, rotation }) {
 
 // --- Standings ----------------------------------------------------------------------
 
+const TRIPLE = ['points', 'score', 'baluts'];
+
+// A day's standings as rows for .ibf/.xlsx: rank, players, UBNs, each game's points,
+// score and baluts (blank where not read yet), the totals, and -- with Throwaway card
+// on -- which game was left out of the total.
+function standingsGrid(table) {
+  const head = ['Rank', 'Players', 'UBNs'];
+  table.games.forEach((g) => TRIPLE.forEach((k) => head.push(
+    `Game ${g.number}${g.type === 'double' ? ' (double)' : ''} ${k}`)));
+  TRIPLE.forEach((k) => head.push(`Total ${k}`));
+  if (table.throwaway) head.push('Throwaway game');
+  const rows = table.rows.map((r) => {
+    const row = [r.rank, r.names.join(' & '), r.ubns.join(' & ') || r.key];
+    r.games.forEach((g) => TRIPLE.forEach((k) => row.push(g ? g[k] : '')));
+    TRIPLE.forEach((k) => row.push(r.total[k]));
+    if (table.throwaway) row.push(r.discarded == null ? '' : table.games[r.discarded].number);
+    return row;
+  });
+  return [head, ...rows];
+}
+
 function Standings({ token, tournament, organizer }) {
   const [day, setDay] = useState(tournament.days[0].day);
   const [throwaway, setThrowaway] = useState(false);
@@ -469,6 +491,7 @@ function Standings({ token, tournament, organizer }) {
     const id = setInterval(load, 15000);   // live during the tournament
     return () => { live = false; clearInterval(id); };
   }, [token, tournament.id, day, throwaway]);
+  const fileName = `${tournament.id}-day${day}-standings${throwaway ? '-throwaway' : ''}`;
 
   return (
     <div className="tour-page">
@@ -528,6 +551,13 @@ function Standings({ token, tournament, organizer }) {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {table && table.rows.length > 0 && (
+        <div className="tour-row tour-downloads">
+          <span className="tour-faint">Download this day&rsquo;s standings:</span>
+          <button type="button" onClick={() => downloadIBF(standingsGrid(table), fileName)}>.ibf</button>
+          <button type="button" onClick={() => downloadXLSX(standingsGrid(table), fileName, 'Standings')}>.xlsx</button>
         </div>
       )}
     </div>

@@ -1181,6 +1181,7 @@ button:disabled {
 }
 .tour-page { display: flex; flex-direction: column; gap: 12px; }
 .tour-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+.tour-downloads { justify-content: flex-end; }
 .tour-row select, .tour-input {
   background: #10180c;
   color: #fff;
