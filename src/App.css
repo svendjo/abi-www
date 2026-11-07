@@ -1233,22 +1233,36 @@ button:disabled {
   font-size: 1rem;
   padding: 4px 0;
 }
-.tour-scroll { overflow-x: auto; }
+.tour-scroll {
+  overflow-x: auto;
+  /* thin green scrollbar, as on Practice: on a phone it shows the games scroll sideways */
+  scrollbar-width: thin;
+  scrollbar-color: #6a9651 transparent;
+}
+.tour-scroll::-webkit-scrollbar { height: 4px; }
+.tour-scroll::-webkit-scrollbar-track { background: transparent; }
+.tour-scroll::-webkit-scrollbar-thumb { background: #6a9651; border-radius: 2px; }
 .tour-standings { border-collapse: collapse; width: 100%; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .tour-standings th, .tour-standings td {
   padding: 6px 10px;
   border-bottom: 1px solid #3d5a2e;
   white-space: nowrap;
   text-align: left;
-  background: rgba(16, 24, 12, 0.95);
+  background: #10180c;   /* opaque: the games scroll under the sticky columns */
 }
 .tour-standings th { color: #9fb092; font-weight: normal; text-transform: uppercase; font-size: 0.72rem; letter-spacing: 0.08em; }
 /* On a phone the Players and Total columns stay put while the games scroll. */
 .tour-standings .sticky { position: sticky; left: 0; z-index: 1; }
 .tour-standings .sticky-right { position: sticky; right: 0; z-index: 1; }
+/* A shaded edge where the games slide under the fixed columns. */
+.tour-standings td.sticky, .tour-standings th.sticky { box-shadow: 6px 0 6px -6px rgba(0, 0, 0, 0.9); }
+.tour-standings td.sticky-right, .tour-standings th.sticky-right {
+  box-shadow: -6px 0 6px -6px rgba(0, 0, 0, 0.9);
+  border-left: 1px solid #3d5a2e;
+}
 
-/* --- Desktop: the tournament pages use the width. The practice tab is untouched
-   (still the phone-first centred column). --- */
+/* --- Tournament pages: a phone-width column by default, with a wider layout from
+   900px (desktop) and a tighter one up to 600px (phones; same breakpoint as Practice). --- */
 .app-body.tournament-mode { justify-content: flex-start; padding-top: 48px; }
 .tour-h3 { margin: 4px 0; font-size: 0.95rem; color: #cfe6bd; font-weight: normal;
   text-transform: uppercase; letter-spacing: 0.08em; }
@@ -1257,8 +1271,8 @@ button:disabled {
 .tour-editor-cols { display: flex; flex-direction: column; gap: 16px; }
 .tour-standings td.num, .tour-standings th.num { text-align: right; }
 .tour-standings td.rank { color: #cfe6bd; font-weight: 600; }
-.tour-standings tbody tr:nth-child(even) td { background: rgba(28, 40, 22, 0.95); }
-.tour-standings tbody tr:hover td { background: rgba(60, 90, 46, 0.95); }
+.tour-standings tbody tr:nth-child(even) td { background: #1c2816; }
+.tour-standings tbody tr:hover td { background: #3c5a2e; }
 .tour-standings td.total { font-size: 1.02em; }
 .tour-standings td.discarded { color: #7d8a74; text-decoration: line-through; }
 .triplet { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
@@ -1385,4 +1399,45 @@ button:disabled {
 .tour-grid .jcol { padding-left: calc(3rem + 2px); }
 @media (min-width: 900px) {
   .tour-grid .jcol { padding-left: calc(3.4rem + 2px); }
+}
+
+/* --- Phones: the same 600px breakpoint and the same moves as Practice's result
+   dialogs -- less padding, smaller type, buttons that share a row instead of
+   keeping their desktop widths. --- */
+@media (max-width: 600px) {
+  /* Two 200px-min buttons don't fit a phone: let the Practice/Tournament tabs share it. */
+  .main-tabs { width: 100%; }
+  .main-tabs button { min-width: 0; }
+
+  .tour-panel { padding: 12px 10px; }
+  .tour-row select { flex: 1 1 auto; min-width: 0; }
+  .tour-help { font-size: 0.85rem; padding: 6px 10px; }
+
+  /* Upload / Review / Standings / Config share one row; the labels must fit. */
+  .tour-tabs { gap: 3px; }
+  .tour-tabs button { padding: 8px 2px; font-size: 0.7rem; letter-spacing: 0.02em; }
+
+  /* Upload: the upload button takes what the camera and photos buttons leave. */
+  .tour-panel button.tour-grow { flex: 1 1 auto; }
+
+  /* Review list: the card summary wraps at its own pace. */
+  .tour-panel .tour-card { gap: 4px 10px; padding: 8px 10px; }
+
+  /* Card editor: the 5-column grid, jackpots included, fits the screen. */
+  .tour-row > .tour-input.wide { width: auto; flex: 1 1 8rem; min-width: 0; }   /* card editor: name beside UBN */
+  .tour-grid th { padding: 2px 4px; font-size: 0.75rem; }
+  .tour-grid input { width: 2.4rem; }
+  .tour-grid .jcol { padding-left: 1rem; }
+  .tour-result { font-size: 1rem; }
+  .tour-panel .result-actions button {
+    flex: 1 1 40%;
+    padding: 9px 8px;
+    font-size: 0.8rem;
+  }
+
+  /* Standings: compact cells; long names wrap so a game column still peeks out. */
+  .tour-standings { font-size: 0.85rem; }
+  .tour-standings th, .tour-standings td { padding: 6px 8px; }
+  .tour-standings td.sticky { white-space: normal; min-width: 6.5rem; max-width: 8.5rem; }
+  .tour-downloads > span { flex-basis: 100%; text-align: right; }
 }

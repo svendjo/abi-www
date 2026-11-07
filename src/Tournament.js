@@ -203,7 +203,7 @@ function Upload({ token, tournament, onCounts }) {
       <div className="tour-row">
         <CameraButton onChange={(e) => setFiles(Array.from(e.target.files || []))} />
         <PhotosButton onChange={(e) => setFiles(Array.from(e.target.files || []))} />
-        <button type="button" onClick={upload} disabled={!files.length || busy || game === null}>
+        <button type="button" className="tour-grow" onClick={upload} disabled={!files.length || busy || game === null}>
           {busy ? 'Uploading…' : 'Upload Scorecard(s)'}
         </button>
       </div>
