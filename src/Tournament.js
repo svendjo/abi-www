@@ -451,7 +451,10 @@ function UprightPhoto({ src, rotation }) {
     img.src = src;
     return () => { cancelled = true; };
   }, [src, rotation]);
-  return <img className="tour-photo" src={shown} alt="The scorecard" />;
+  // crossOrigin here too: this plain <img> loads the photo first, and without it Chrome
+  // caches S3's reply minus the CORS headers (S3 sends no Vary: Origin), then reuses
+  // it for the canvas load above, which fails CORS and leaves the photo sideways.
+  return <img className="tour-photo" src={shown} crossOrigin="anonymous" alt="The scorecard" />;
 }
 
 // --- Standings ----------------------------------------------------------------------
