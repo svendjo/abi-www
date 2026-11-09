@@ -83,6 +83,9 @@ const DEFAULT_SETTINGS = {
   // Strikes are read as zero in Score/Points columns (but may be disallowed through
   // a user setting) -- this is that setting.
   allow_score_points_strikes: true,
+  // A blank Score/Points cell takes its computed value (flagged as a warning) instead
+  // of refusing the card as incomplete. Game and Jackpot cells must still be filled.
+  allow_score_points_empty: true,
   // Skip the orientation check for a photo wider than tall (~3 s faster). Off by
   // default: wrong for portrait-format cards (BUDABAL, America's Cup) shot sideways.
   assume_landscape: false,
@@ -1091,8 +1094,9 @@ function App() {
                   <InfoButton>
                     <p>This is what Balut Eye read from your photo. Strikes show as <code>x</code>.</p>
                     <p>A <strong style={{ color: '#ffd633' }}>yellow</strong> cell is a warning —
-                      a score or total that doesn&rsquo;t match what the numbers add up to. It&rsquo;s
-                      just a heads-up; you can still accept.</p>
+                      a score or total that doesn&rsquo;t match what the numbers add up to, or a
+                      Score/Points cell left empty on the card and filled in with the computed
+                      value. It&rsquo;s just a heads-up; you can still accept.</p>
                     <p>A <strong style={{ color: '#ff4d4d' }}>red</strong> cell is an error — the
                       points don&rsquo;t add up. 👍 is disabled until you fix it, so press 👎 to
                       correct the sheet.</p>
@@ -1143,7 +1147,8 @@ function App() {
                       Download it as an <strong>IBF</strong> (plain text) or an
                       <strong> Excel</strong> (.xlsx) file.</p>
                     <p>A <strong style={{ color: '#ffd633' }}>yellow</strong> cell is a warning — a
-                      score or total that doesn&rsquo;t match what the numbers add up to. It
+                      score or total that doesn&rsquo;t match what the numbers add up to, or one
+                      left empty on the card and filled in with the computed value. It
                       didn&rsquo;t block accepting, but double-check it before you rely on the export.</p>
                   </InfoButton>
                   <h2>Scorecard ready</h2>
@@ -1227,6 +1232,19 @@ function App() {
                     {settings.allow_score_points_strikes
                       ? 'A strike in the Score or Points column is read as 0.'
                       : 'A card with a strike in the Score or Points column is refused -- write 0 there instead.'}
+                  </p>
+                  <label className="settings-toggle">
+                    <input
+                      type="checkbox"
+                      checked={settings.allow_score_points_empty}
+                      onChange={(e) => updateSetting('allow_score_points_empty', e.target.checked)}
+                    />
+                    <span>Allow empty cells in Score/Points columns</span>
+                  </label>
+                  <p className="settings-help">
+                    {settings.allow_score_points_empty
+                      ? 'An empty Score or Points cell is filled in with the computed value and marked yellow.'
+                      : 'A card with an empty Score or Points cell is refused -- fill it in instead.'}
                   </p>
                   <label className="settings-toggle">
                     <input
