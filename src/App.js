@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './App.css';
 import { apiBase } from './config';
 import Tournament from './Tournament';
@@ -14,7 +14,6 @@ const BG_VARIANTS = [matrixTL, matrixTR];
 
 // Server endpoints; the host comes from the active environment (see config.js).
 const READ_URL = `${apiBase}/practice/read`;
-const RETRY_URL = `${apiBase}/practice/retry`;
 const ACCEPT_URL = `${apiBase}/practice/accept`;
 const DECLINE_URL = `${apiBase}/practice/decline`;
 const SUBMIT_URL = `${apiBase}/practice/feedback`;
@@ -74,10 +73,19 @@ function storedSession() {
   }
 }
 
+// Every /practice route is members-only, so every call to it carries the token.
+function authHeaders() {
+  return { Authorization: `Bearer ${storedSession()}` };
+}
+
+// A /practice answer that means the session is gone: the token expired (or the signing
+// secret rotated) while the page was open -> 401, or the member was taken off the
+// whitelist -> 403. The same two statuses the /auth/profile check on load drops.
+const sessionRefused = (res) => res.status === 401 || res.status === 403;
+
 // A signed-in member's settings (see abi-server/settings.py): kept in this browser --
-// one copy per device -- and sent with every /read while signed in. Keys match the
-// server's, so the object goes up as-is. The server applies them only for a valid
-// session; an anonymous read gets the defaults.
+// one copy per device -- and sent with every /read (Practice is members-only). Keys
+// match the server's, so the object goes up as-is.
 const SETTINGS_KEY = 'balutEyeSettings';
 const DEFAULT_SETTINGS = {
   // Strikes are read as zero in Score/Points columns (but may be disallowed through
@@ -276,12 +284,10 @@ const EditableTable = ({ editGrid, editable, onCell, warned, errored, focusedCel
 // way the camera button matches "Read scorecard"). Anchored by its right edge in
 // CSS, so it stays flush against the (i) and grows leftward when the label swaps
 // between the word and the signed-in 👤.
-// A tumbling die, centred over everything, for as long as a read is in flight.
-// `reader` is 'abi' or the fallback's name; only the wordmark face and the caption
-// change, because the two readers are the same operation from the player's side --
-// the second one is a second opinion, not an error.
-const ReaderSpinner = ({ reader }) => {
-  const grok = reader === 'grok';
+// A tumbling die, centred over everything, for as long as a read is in flight. One
+// request covers both readers -- the server asks Grok itself when Balut Eye can't read
+// the card -- so the face stays ABI throughout and the caption mentions both.
+const ReaderSpinner = () => {
   // The wordmark takes the ONE face -- a single big pip is the one spot on a die
   // with room for a word, and it leaves every other face a correct pip count. The
   // opposite pairs still sum to seven: front(1)/back(6), right(3)/left(4),
@@ -300,18 +306,13 @@ const ReaderSpinner = ({ reader }) => {
             ))}
           </div>
         ))}
-        <div className={`reader-die-face f-front wordmark${grok ? '' : ' abi'}`}>
-          {grok ? 'GROK' : 'ABI'}
-        </div>
+        <div className="reader-die-face f-front wordmark abi">ABI</div>
       </div>
       <p className="reader-spinner-caption">
-        {grok ? 'Asking Grok to take a look…' : 'Reading your scorecard…'}
-        {grok && (
-          <span className="sub">
-            Balut Vision couldn't find the grid, so the photo has been sent to xAI
-            for a second read.
-          </span>
-        )}
+        Reading your scorecard…
+        <span className="sub">
+          If Balut Eye can't read it, Grok takes a second look — that can take a little longer.
+        </span>
       </p>
     </div>
   );
@@ -413,11 +414,9 @@ function App() {
   // 'tournament' (read every card; see Tournament.js). The info and sign-in buttons
   // and the terms sit outside the tabs.
   const [tab, setTab] = useState('practice');
-  // Which reader is on screen: null (idle), 'abi', or 'grok'. Drives the spinner.
+  // Whether a read is in flight: drives the spinner. One request covers both readers
+  // (the server asks Grok itself when Balut Eye can't read the card).
   const [reader, setReader] = useState(null);
-  // Set when ABI failed with something the fallback could still read, but the player
-  // isn't signed in -- /retry is members-only, so we offer the sign-in instead.
-  const [retryOffer, setRetryOffer] = useState(null);
   const [member, setMember] = useState(null);       // {ubn, firstName, lastName, email}
   const [settings, setSettings] = useState(storedSettings);  // this device's settings
   const updateSetting = (key, value) => {
@@ -500,10 +499,6 @@ function App() {
       setShowLogin(false);
       setLoginCode('');
       setLoginEmail('');
-      // They signed in BECAUSE a read needed the fallback -- so carry on with it.
-      // Otherwise they would have to press Read again, re-running the card we
-      // already know Balut Vision can't handle and spending a second rate-limit slot.
-      if (retryOffer) askFallback(retryOffer);
     } catch (error) {
       console.error('Verify-code error:', error);
       setLoginError('Could not reach the server. Please try again.');
@@ -522,6 +517,15 @@ function App() {
     setMember(null);
     setShowLogin(false);
   };
+
+  // A /practice call was refused for the session (see sessionRefused): drop the token,
+  // so the page shows "Sign in to read scorecards" again instead of looking signed in
+  // while every request fails. Setters are stable, so this never changes.
+  const sessionExpired = useCallback(() => {
+    storeSession(null);
+    setLoggedIn(false);
+    setMember(null);
+  }, []);
 
   // Restore a session on load, if this browser has a token. /auth/profile both validates
   // it and returns the member, so a token that expired, was signed with a rotated
@@ -596,14 +600,20 @@ function App() {
   // highlights in the decline panel update live as the user fixes cells. Only the
   // `edit*` sets move; the read dialog keeps showing its own read's issues. The first
   // run (initial seed from /read) is skipped -- those issues already came from /read.
+  // The read's id lets the server keep flagging the Score/Points cells that were blank
+  // on the card, as the Tournament editor's re-check does.
   useEffect(() => {
     if (!editGrid) return undefined;
     if (!editSeededRef.current) { editSeededRef.current = true; return undefined; }
     const timer = setTimeout(() => {
       const form = new FormData();
       form.append('grid', JSON.stringify(editGrid));
-      fetch(VERIFY_URL, { method: 'POST', body: form })
-        .then((res) => (res.ok ? res.json() : null))
+      if (resultId) form.append('id', resultId);
+      fetch(VERIFY_URL, { method: 'POST', body: form, headers: authHeaders() })
+        .then((res) => {
+          if (sessionRefused(res)) sessionExpired();
+          return res.ok ? res.json() : null;
+        })
         .then((data) => {
           if (data) {
             setEditWarningCells(data.warning_cells || []);
@@ -613,7 +623,7 @@ function App() {
         .catch((e) => console.error('Verify error:', e));
     }, 300);
     return () => clearTimeout(timer);
-  }, [editGrid]);
+  }, [editGrid, resultId, sessionExpired]);
 
   // Re-orient the photo to match what the server read. `rotation` (deg CW) is
   // relative to the browser's EXIF-oriented rendering, so we load the photo the
@@ -659,15 +669,6 @@ function App() {
     }
   };
 
-  // Statuses where a second opinion is worth asking for. 409 = Balut Vision couldn't
-  // locate the grid, which is exactly what the hosted reader sidesteps; 500 = our own
-  // bug, cheap enough to try around. Everything else is final: 400 isn't an image, 422
-  // means the card genuinely isn't filled in (or has a Score/Points strike the member's
-  // settings disallow -- the fallback derives those columns, so it would paper over it),
-  // 429 would just be refused again, and 503
-  // is a deploy fault that should stay loud rather than be papered over with a paid API.
-  const RETRYABLE = [409, 500];
-
   // Apply a successful read (from either reader) to all the view state.
   const applyRead = (data) => {
     setGrid(data.grid);
@@ -703,41 +704,6 @@ function App() {
       : `The sheet could not be read (status ${response.status}).`;
   };
 
-  // Which stored read a rejection belongs to. A failed /read still saved the photo,
-  // and returns its id in X-Result-Id so the fallback can work from it -- see the
-  // expose_headers note in abi-server. Null when the header is absent (an older
-  // server, or a failure so early nothing was stored).
-  const readIdFrom = (response) => response.headers.get('X-Result-Id');
-
-  // Second opinion on a read our own pipeline rejected. Members only, so the caller
-  // checks for a session first; the id is all the server needs, since it still has the
-  // photo from the /read that failed.
-  const askFallback = async (id) => {
-    setRetryOffer(null);
-    setReader('grok');
-    setStatus(null);
-    try {
-      const response = await fetch(RETRY_URL, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${storedSession()}` },
-        body: new URLSearchParams({ id }),
-      });
-      if (!response.ok) {
-        // A token can expire between the read and the retry. Put the offer back so
-        // there is still a way forward, rather than a dead end saying "not signed in".
-        if (response.status === 401) setRetryOffer(id);
-        setStatus(await errorText(response));
-        return;
-      }
-      applyRead(await response.json());
-    } catch (error) {
-      console.error('Retry error:', error);
-      setStatus('The second reader could not be reached.');
-    } finally {
-      setReader(null);
-    }
-  };
-
   const handleSubmit = async () => {
     if (!image) return;
 
@@ -745,7 +711,6 @@ function App() {
     setReader('abi');
     setStatus(null);
     setGrid(null);
-    setRetryOffer(null);
 
     // The ORIGINAL bytes go up, in whatever format the file picker handed us -- the
     // canvas re-encode above only feeds the preview. The server reads anything Pillow
@@ -755,41 +720,33 @@ function App() {
     const formData = new FormData();
     const blob = dataURLtoBlob(image);
     formData.append('file', blob, 'image.jpg');
-    // Settings are a member feature: send them, with the session that entitles us to
-    // them, only while signed in. Signed out, /read uses its defaults.
-    const token = loggedIn ? storedSession() : null;
-    if (token) formData.append('settings', JSON.stringify(settings));
+    // Practice is for signed-in members (the button below asks for a sign-in first),
+    // and the member's settings ride along with every read.
+    formData.append('settings', JSON.stringify(settings));
 
     try {
       const response = await fetch(READ_URL, {
         method: 'POST',
         body: formData,
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        headers: authHeaders(),
       });
 
+      if (sessionRefused(response)) {
+        sessionExpired();
+        // A 403 says why in its detail ("no longer on the member list").
+        setStatus(response.status === 401
+          ? 'Your sign-in has expired. Please sign in again.'
+          : await errorText(response));
+        return;
+      }
       if (!response.ok) {
         // Show the server's error detail verbatim -- the backend scrubs it, so we
         // don't inspect the error type here. That covers every case abi-server
         // explains, including the 429 when /read has been called too often (its
-        // `{message, retry_after}` already says how long to wait in words).
-        const message = await errorText(response);
-
-        // ...except that some failures are worth a second opinion. The server
-        // distinguishes them by STATUS, deliberately: an earlier design told them
-        // apart by the shape of `detail`, which put the rule in here where it would
-        // have broken silently the first time a message changed.
-        if (RETRYABLE.includes(response.status)) {
-          const id = readIdFrom(response);
-          if (id && loggedIn && storedSession()) {
-            await askFallback(id);
-            return;
-          }
-          if (id) {
-            // /retry is members-only. Rather than a dead end, offer the way through.
-            setRetryOffer(id);
-          }
-        }
-        setStatus(message);
+        // `{message, retry_after}` already says how long to wait in words). The
+        // server has already asked Grok wherever Grok could help, so an error here
+        // is final.
+        setStatus(await errorText(response));
         return;
       }
 
@@ -813,7 +770,9 @@ function App() {
     if (!resultId) return;
     const form = new FormData();
     form.append('id', resultId);
-    fetch(url, { method: 'POST', body: form }).catch((e) => console.error('Verdict error:', e));
+    fetch(url, { method: 'POST', body: form, headers: authHeaders() })
+      .then((res) => { if (sessionRefused(res)) sessionExpired(); })
+      .catch((e) => console.error('Verdict error:', e));
   };
 
   const thumbsUp = () => {
@@ -852,7 +811,8 @@ function App() {
       const form = new FormData();
       form.append('id', resultId);
       form.append('grid', JSON.stringify(canonical));
-      const res = await fetch(SUBMIT_URL, { method: 'POST', body: form });
+      const res = await fetch(SUBMIT_URL, { method: 'POST', body: form, headers: authHeaders() });
+      if (sessionRefused(res)) sessionExpired();
       if (!res.ok) throw new Error(`Server responded ${res.status}`);
       // Promote the corrected grid so the accept dialog renders and exports the
       // player's corrections, not the original read -- and with it the edit grid's
@@ -907,22 +867,24 @@ function App() {
         className={`app-body${tab === 'tournament' ? ' tournament-mode' : ''}`}
         style={bgVariant ? { backgroundImage: `url(${bgVariant})` } : undefined}
       >
-        {reader && <ReaderSpinner reader={reader} />}
+        {reader && <ReaderSpinner />}
         <LoginButton loggedIn={loggedIn} onClick={openLogin} />
         <InfoButton>
           <p><strong>Balut Eye</strong> reads the handwritten numbers off a photo of a Balut scorecard.</p>
           <p>Accept the terms, upload a flat, well-lit photo where the
             10&times;8 table fills the frame, then press <strong>Read Scorecard</strong>.</p>
-          <p>If <strong>Balut Vision</strong> can't line the card up, signed-in members get a
-            second attempt from <strong>Grok</strong>, which reads the photo directly. That
-            sends the picture — including the name header — to xAI.</p>
+          <p>Practice is for signed-in members. If <strong>Balut Eye</strong> can't read the
+            card (it can't line it up, or it finds a game cell empty), <strong>Grok</strong> reads
+            the photo directly. That sends the picture — including the name header — to xAI.</p>
           <p>For the best read: <strong>fill the frame with the card, on a surface that contrasts
             with the scorecard</strong>, nothing else in shot, and hold the phone square-on above it
             rather than at an angle.</p>
-          <p>The card must be <strong>completely filled in</strong> — every cell needs a number or a
-            strike, or the read is rejected. In a game or Jackpot cell, a crossed-out mark
+          <p>The card must be <strong>completely filled in</strong> — every game and Jackpot cell
+            needs a number or a strike. A cell left empty shows <strong style={{ color: '#ff4d4d' }}>red</strong>,
+            and you fill it in before accepting. In a game or Jackpot cell, a crossed-out mark
             (<code>/</code> <code>-</code> <code>\</code> <code>x</code> <code>X</code>) is a strike,
-            shown as <code>x</code>. The Score and Points columns take no strike.</p>
+            shown as <code>x</code>. In the Score and Points columns a strike is read as 0 and an
+            empty cell takes the computed value; your settings can refuse either.</p>
         </InfoButton>
         <h1>Balut Eye</h1>
         <div className="main-tabs" role="tablist">
@@ -964,28 +926,23 @@ function App() {
 
         {tab === 'practice' && (
         <>
-        <div className="controls-container">
-          <CameraButton onChange={handleImageUpload} />
-          <button onClick={handleSubmit} disabled={!image || loading || !accepted}>
-            {loading ? 'Reading…' : 'Read scorecard'}
-          </button>
-        </div>
+        {loggedIn ? (
+          <div className="controls-container">
+            <CameraButton onChange={handleImageUpload} />
+            <button onClick={handleSubmit} disabled={!image || loading || !accepted}>
+              {loading ? 'Reading…' : 'Read scorecard'}
+            </button>
+          </div>
+        ) : (
+          <div className="controls-container">
+            <button type="button" onClick={openLogin}>Sign in to read scorecards</button>
+          </div>
+        )}
 
         {status !== null && (
           <div className="result-bubble-container">
             <div className="result-bubble">
               <p className="result-bubble-text">{status}</p>
-              {/* Balut Vision couldn't read it, and a second reader might -- but that
-                  one is members-only. Offer the way through rather than a dead end. */}
-              {retryOffer && (
-                <button
-                  type="button"
-                  className="retry-offer-button"
-                  onClick={openLogin}
-                >
-                  Sign in for even more AI
-                </button>
-              )}
             </div>
           </div>
         )}
@@ -1098,7 +1055,7 @@ function App() {
                       Score/Points cell left empty on the card and filled in with the computed
                       value. It&rsquo;s just a heads-up; you can still accept.</p>
                     <p>A <strong style={{ color: '#ff4d4d' }}>red</strong> cell is an error — the
-                      points don&rsquo;t add up. 👍 is disabled until you fix it, so press 👎 to
+                      points don&rsquo;t add up, or a game or Jackpot cell is empty. 👍 is disabled until you fix it, so press 👎 to
                       correct the sheet.</p>
                     <p>Press 👍 if it looks right, or 👎 to fix any wrong numbers.</p>
                   </InfoButton>

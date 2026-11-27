@@ -11,6 +11,18 @@ const T = `${apiBase}/tournament`;
 const ROWS = [1, 2, 3, 4, 5, 6, 7];
 const ROW_NAMES = ["4's", "5's", "6's", 'Straight', 'Full House', 'Choice', 'Balut'];
 const COLS = ['A', 'B', 'C', 'D', 'J'];
+// Every sheet is held as the practice page holds a card: a 10x8 grid indexed [row][col]
+// with the server's columns (scorecard.COL_NAMES = "ZABCDSJP"), so the [r, c] cells
+// /verify flags match up directly. A single card's editor shows the whole card, as the
+// practice page's does: the games, the written Score (S), the jackpots and the written
+// Points (P), plus the totals rows. A double's shows only the games and jackpots.
+const FULL_COLS = ['A', 'B', 'C', 'D', 'S', 'J', 'P'];
+const COL_INDEX = { A: 1, B: 2, C: 3, D: 4, S: 5, J: 6, P: 7 };
+const FULL_ROWS = [...ROWS, 8, 9];
+const FULL_ROW_NAMES = [...ROW_NAMES, 'Total', 'Grand total'];
+// Which cells of rows 8 and 9 hold anything (S8, P8 and P9); J7 has no jackpot.
+const hasCell = (r, c) => (r <= 7 ? !(r === 7 && c === 'J')
+  : r === 8 ? (c === 'S' || c === 'P') : c === 'P');
 const STATUS_LABEL = {
   uploaded: 'in queue', reading: 'reading', read: 'read',
   review: 'needs review', failed: 'failed', rejected: 'rejected',
@@ -245,7 +257,8 @@ function Review({ token, tournament, onCounts }) {
           have it read again, or reject it.</p>
         <p>A card lands here when a UBN isn&rsquo;t a member or doesn&rsquo;t match the
           name on the card, when the number of players is wrong for the day, when a cell was
-          left blank, when two cards claim the same players and game, or when reading failed.
+          left blank, when the points written on the card don&rsquo;t add up (red), when two
+          cards claim the same players and game, or when reading failed.
           Open a card to see why.</p>
         <p>Tick <strong>Show every card</strong> to spot-check cards that were saved without
           review.</p>
@@ -285,9 +298,9 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
       const ps = (b.card.players || []).map((p) => ({ name: p.name || '', ubn: p.ubn || '' }));
       while (ps.length < (b.card.players_expected || 1)) ps.push({ name: '', ubn: '' });
       setPlayers(ps);
-      const empty = Object.fromEntries(ROWS.flatMap((r) => COLS.filter((c) => !(r === 7 && c === 'J')).map((c) => [`${c}${r}`, ''])));
       const n = b.card.type === 'double' ? 2 : 1;
-      setSheets(b.sheets.length === n ? b.sheets : Array.from({ length: n }, () => ({ ...empty })));
+      const empty = () => Array.from({ length: 10 }, () => Array(8).fill(''));
+      setSheets(b.sheets.length === n ? b.sheets : Array.from({ length: n }, empty));
     }).catch((e) => setError(e.message));
   }, [token, tournament.id, id]);
 
@@ -321,7 +334,18 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
 
   if (!data) return <div className="tour-page"><p>{error || 'Loading…'}</p></div>;
   const card = data.card;
-  const setCell = (i, name, v) => setSheets((prev) => prev.map((s, j) => (j === i ? { ...s, [name]: v } : s)));
+  const checks = check || card.checks || {};
+  const keys = (cells) => new Set((cells || []).map(([r, c]) => `${r},${c}`));
+  const warned = keys(checks.warning_cells);
+  const errored = keys(checks.error_cells);
+  const errors = checks.errors || [];
+  const full = card.type === 'single';
+  const setCell = (i, r, c, v) => setSheets((prev) => prev.map((s, j) => (j !== i ? s
+    : s.map((row, k) => (k !== r ? row : row.map((x, m) => (m === c ? v : x)))))));
+  const cellInput = (i, s, r, c, className) => (
+    <input value={s[r][COL_INDEX[c]] ?? ''} aria-label={`${c}${r}`} className={className}
+           onChange={(e) => setCell(i, r, COL_INDEX[c], e.target.value.replace(/[^0-9xX-]/g, ''))} />
+  );
   const setPlayer = (i, field, v) => setPlayers((prev) => prev.map((p, j) => (j === i ? { ...p, [field]: v } : p)));
 
   return (
@@ -347,9 +371,18 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
         <p>Compare what was read with the photo, and correct it to match the card.</p>
         <p><strong>Players:</strong> type each UBN; the member&rsquo;s name appears beside it,
           which catches a mistyped number. <strong>Remove</strong> anyone read by mistake.</p>
-        <p><strong>Cells:</strong> enter the game cells and jackpots exactly as written, a
-          number or <code>x</code> for a strike. Score and points are calculated from them,
-          and the result below updates as you type.</p>
+        {full ? (
+          <p><strong>Cells:</strong> enter every cell exactly as written: a number, or{' '}
+            <code>x</code> for a strike in a game or jackpot. The Score and Points written on
+            the card are checked against the games, as on the Practice page:{' '}
+            <span className="tour-warning">yellow</span> is a warning,{' '}
+            <span className="tour-error-text">red</span> must be fixed before you can save. The
+            result is always calculated from the games and jackpots, and updates as you type.</p>
+        ) : (
+          <p><strong>Cells:</strong> enter the game cells and jackpots exactly as written, a
+            number or <code>x</code> for a strike. Score and points are calculated from them,
+            and the result below updates as you type.</p>
+        )}
         <p><strong>Save result</strong> counts the card. <strong>Read again</strong> sends it
           back to the AI (for example after an outage). <strong>Reject card</strong> is for a
           photo nobody can read: the players&rsquo; game stays empty until a new photo is
@@ -378,7 +411,30 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
         </button>
       )}
       <div className="tour-sheets">
-      {sheets.map((s, i) => (
+      {full ? sheets.map((s, i) => (
+        <div className="tour-scroll" key={i}>
+        <table className="tour-grid full">
+          <caption>The card</caption>
+          <thead><tr><th />{FULL_COLS.map((c) => <th key={c} className={c === 'S' || c === 'P' ? 'sp' : undefined}>{c}</th>)}</tr></thead>
+          <tbody>
+            {FULL_ROWS.map((r, k) => (
+              <tr key={r}>
+                <th>{FULL_ROW_NAMES[k]}</th>
+                {FULL_COLS.map((c) => {
+                  if (!hasCell(r, c)) return <td key={c} />;
+                  const key = `${r},${COL_INDEX[c]}`;
+                  const cls = [c === 'S' || c === 'P' ? 'sp' : '',
+                    errored.has(key) ? 'error' : warned.has(key) ? 'warn' : ''].join(' ').trim();
+                  return (
+                    <td key={c}>{cellInput(i, s, r, c, cls || undefined)}</td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        </div>
+      )) : sheets.map((s, i) => (
         <table className="tour-grid" key={i}>
           <caption>{sheets.length > 1 ? `Sheet ${'AB'[i]}` : 'Game cells and jackpots'}</caption>
           <thead><tr><th />{COLS.map((c) => <th key={c} className={c === 'J' ? 'jcol' : undefined}>{c}</th>)}</tr></thead>
@@ -387,10 +443,7 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
               <tr key={r}>
                 <th>{ROW_NAMES[k]}</th>
                 {COLS.map((c) => (r === 7 && c === 'J' ? <td key={c} className="jcol" /> : (
-                  <td key={c} className={c === 'J' ? 'jcol' : undefined}>
-                    <input value={s[`${c}${r}`] ?? ''} aria-label={`${c}${r}`}
-                           onChange={(e) => setCell(i, `${c}${r}`, e.target.value.replace(/[^0-9xX-]/g, ''))} />
-                  </td>
+                  <td key={c} className={c === 'J' ? 'jcol' : undefined}>{cellInput(i, s, r, c)}</td>
                 )))}
               </tr>
             ))}
@@ -401,7 +454,10 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
       <p className="tour-note tour-result">
         Result: <strong>{triplet(check?.result)}</strong> <span className="tour-faint">points · score · baluts, recomputed as you edit</span>
       </p>
-      {(check?.problems || []).map((p) => <p key={p} className="tour-faint">{p}</p>)}
+      {(check?.problems || []).map((p) => (
+        <p key={p} className={errors.includes(p) ? 'tour-error-text' : 'tour-faint'}>{p}</p>
+      ))}
+      {(checks.warnings || []).map((w) => <p key={w} className="tour-warning">{w}</p>)}
       {(check?.hints || []).map((p) => <p key={p} className="tour-faint">{p}</p>)}
       {error && <p className="tour-error">{error}</p>}
       <div className="result-actions">

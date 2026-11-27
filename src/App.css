@@ -170,6 +170,15 @@ button:disabled {
   border-radius: 3px;
 }
 
+/* An empty flagged cell (a game or Jackpot cell left blank on the card) still shows
+   its box, so the player can see where to fill in. */
+.warn-box:empty,
+.error-box:empty {
+  min-width: 1.2em;
+  height: 1em;
+  vertical-align: middle;
+}
+
 .saved-note {
   font-size: 0.8rem;
   color: #cccccc;
@@ -1128,26 +1137,6 @@ button:disabled {
   }
 }
 
-/* Offered under a read error when the hosted reader could still help but the player
-   isn't signed in. Deliberately a button, not a link: it opens the sign-in dialog. */
-.retry-offer-button {
-  margin-top: 0.9rem;
-  padding: 0.5rem 1.1rem;
-  border: 1px solid #d4af37;
-  border-radius: 4px;
-  background: transparent;
-  color: #d4af37;
-  font: inherit;
-  font-size: 0.92rem;
-  cursor: pointer;
-}
-
-.retry-offer-button:hover,
-.retry-offer-button:focus-visible {
-  background: #d4af37;
-  color: #101010;
-}
-
 /* --- Practice / Tournament tabs, and the tournament pages (Tournament.js) --- */
 .main-tabs, .tour-tabs {
   display: flex;
@@ -1401,6 +1390,16 @@ button:disabled {
   .tour-grid .jcol { padding-left: calc(3.4rem + 2px); }
 }
 
+/* Review editor, single cards: the whole card. The written Score/Points columns are
+   shaded a little, and flagged cells get the practice page's frames -- yellow for a
+   warning, red for an error (it keeps Save disabled). */
+.tour-grid input.sp { background: #1a2812; }
+.tour-grid input.warn { border-color: #ffd633; box-shadow: 0 0 0 1px #ffd633; }
+.tour-grid input.error { border-color: #ff4d4d; box-shadow: 0 0 0 1px #ff4d4d; }
+.tour-grid th.sp { color: #cfe6bd; }
+.tour-warning { margin: 0; color: #ffd633; }
+.tour-error-text { margin: 0; color: #ff8080; }
+
 /* --- Phones: the same 600px breakpoint and the same moves as Practice's result
    dialogs -- less padding, smaller type, buttons that share a row instead of
    keeping their desktop widths. --- */
@@ -1428,6 +1427,7 @@ button:disabled {
   .tour-grid th { padding: 2px 4px; font-size: 0.75rem; }
   .tour-grid input { width: 2.4rem; }
   .tour-grid .jcol { padding-left: 1rem; }
+  .tour-grid.full input { width: 2rem; font-size: 0.9rem; }   /* 7 columns fit a 390px phone */
   .tour-result { font-size: 1rem; }
   .tour-panel .result-actions button {
     flex: 1 1 40%;
