@@ -483,8 +483,80 @@ button:disabled {
 
 .result-table-wrap {
   display: flex;
-  justify-content: center;
+  flex-direction: column;   /* a double card's "Sheet A" caption sits above its table */
+  align-items: center;
   width: 100%;
+}
+
+/* A double card: each sheet under its name, then the results box. */
+.sheet-caption {
+  margin: 14px 0 6px;
+  font-size: 1rem;
+  color: #6a9651;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.results-box {
+  margin: 16px auto 4px;
+  border-collapse: collapse;
+  font-size: 0.95rem;
+}
+
+.results-box th,
+.results-box td {
+  border: 1px solid #6a9651;
+  padding: 4px 12px;
+  text-align: center;
+}
+
+.results-box thead th {
+  color: #6a9651;
+}
+
+.results-box tbody th {
+  text-align: left;
+  color: #cfe6bd;
+  font-weight: normal;
+}
+
+.results-box tr.total td,
+.results-box tr.total th {
+  font-weight: bold;
+  color: #ffffff;
+}
+
+/* Single or double scorecard, chosen before reading. */
+.variant-choice {
+  display: flex;
+  gap: 4px 18px;
+  justify-content: center;
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0 auto 14px;
+  padding: 8px 16px;
+  background: rgba(0, 0, 0, 0.7);
+  border: 2px solid #3c5a2e;
+  border-radius: 8px;
+}
+
+.variant-choice label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  cursor: pointer;
+  font-size: 1rem;
+}
+
+.variant-choice input[type="radio"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #6a9651;
+  cursor: pointer;
 }
 
 .result-prompt {
@@ -1383,14 +1455,7 @@ button:disabled {
 }
 .tour-help p { margin: 0; }
 .tour-help code { background: rgba(0, 0, 0, 0.4); padding: 0 4px; border-radius: 3px; }
-/* Review editor: set the jackpot column apart from the four games by a gap as wide
-   as one cell column (the input width plus the cell's own padding). */
-.tour-grid .jcol { padding-left: calc(3rem + 2px); }
-@media (min-width: 900px) {
-  .tour-grid .jcol { padding-left: calc(3.4rem + 2px); }
-}
-
-/* Review editor, single cards: the whole card. The written Score/Points columns are
+/* Review editor: the whole card (each sheet of a double). The written Score/Points columns are
    shaded a little, and flagged cells get the practice page's frames -- yellow for a
    warning, red for an error (it keeps Save disabled). */
 .tour-grid input.sp { background: #1a2812; }
@@ -1426,7 +1491,6 @@ button:disabled {
   .tour-row > .tour-input.wide { width: auto; flex: 1 1 8rem; min-width: 0; }   /* card editor: name beside UBN */
   .tour-grid th { padding: 2px 4px; font-size: 0.75rem; }
   .tour-grid input { width: 2.4rem; }
-  .tour-grid .jcol { padding-left: 1rem; }
   .tour-grid.full input { width: 2rem; font-size: 0.9rem; }   /* 7 columns fit a 390px phone */
   .tour-result { font-size: 1rem; }
   .tour-panel .result-actions button {

@@ -10,12 +10,11 @@ import { downloadIBF, downloadXLSX } from './download';
 const T = `${apiBase}/tournament`;
 const ROWS = [1, 2, 3, 4, 5, 6, 7];
 const ROW_NAMES = ["4's", "5's", "6's", 'Straight', 'Full House', 'Choice', 'Balut'];
-const COLS = ['A', 'B', 'C', 'D', 'J'];
 // Every sheet is held as the practice page holds a card: a 10x8 grid indexed [row][col]
 // with the server's columns (scorecard.COL_NAMES = "ZABCDSJP"), so the [r, c] cells
-// /verify flags match up directly. A single card's editor shows the whole card, as the
+// /verify flags match up directly. Each sheet's editor shows the whole sheet, as the
 // practice page's does: the games, the written Score (S), the jackpots and the written
-// Points (P), plus the totals rows. A double's shows only the games and jackpots.
+// Points (P), plus the totals rows. A double card has two, Sheet A and Sheet B.
 const FULL_COLS = ['A', 'B', 'C', 'D', 'S', 'J', 'P'];
 const COL_INDEX = { A: 1, B: 2, C: 3, D: 4, S: 5, J: 6, P: 7 };
 const FULL_ROWS = [...ROWS, 8, 9];
@@ -53,6 +52,10 @@ async function post(path, token, fields) {
 let picked = { tid: null, game: null };
 
 // points · score · baluts -- the ranking order, everywhere.
+// A game's or card's single/double. The server called it `type` until 2026-11-27; until
+// that server is deployed and its data migrated, accept both. Remove after a release.
+const variantOf = (x) => x.variant || x.type;
+
 const triplet = (r) => (r ? `${r.points} · ${r.score} · ${r.baluts}` : '');
 
 // The same, for tables: points first and strongest, since they decide the rank.
@@ -273,7 +276,7 @@ function Review({ token, tournament, onCounts }) {
           <li key={c.id}>
             <button type="button" className="tour-card" onClick={() => openCard(c.id)}>
               <span className={`tour-pill ${c.status}`}>{STATUS_LABEL[c.status]}</span>
-              <span>Game {c.game} · {c.type}</span>
+              <span>Game {c.game} · {variantOf(c)}</span>
               <span>{(c.players || []).map((p) => `${p.name} ${p.ubn}`).join(' & ')}</span>
               <span className="tour-faint">{(c.problems || [])[0] || triplet(c.result)}</span>
             </button>
@@ -298,7 +301,7 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
       const ps = (b.card.players || []).map((p) => ({ name: p.name || '', ubn: p.ubn || '' }));
       while (ps.length < (b.card.players_expected || 1)) ps.push({ name: '', ubn: '' });
       setPlayers(ps);
-      const n = b.card.type === 'double' ? 2 : 1;
+      const n = variantOf(b.card) === 'double' ? 2 : 1;
       const empty = () => Array.from({ length: 10 }, () => Array(8).fill(''));
       setSheets(b.sheets.length === n ? b.sheets : Array.from({ length: n }, empty));
     }).catch((e) => setError(e.message));
@@ -336,10 +339,11 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
   const card = data.card;
   const checks = check || card.checks || {};
   const keys = (cells) => new Set((cells || []).map(([r, c]) => `${r},${c}`));
-  const warned = keys(checks.warning_cells);
-  const errored = keys(checks.error_cells);
+  // A double card's highlighted cells are per sheet (checks.sheets); its `errors` and
+  // `warnings` name the sheet. A single card's are at the top level.
+  const sheetChecks = (i) => (checks.sheets ? checks.sheets[i] : checks) || {};
   const errors = checks.errors || [];
-  const full = card.type === 'single';
+  const double = variantOf(card) === 'double';
   const setCell = (i, r, c, v) => setSheets((prev) => prev.map((s, j) => (j !== i ? s
     : s.map((row, k) => (k !== r ? row : row.map((x, m) => (m === c ? v : x)))))));
   const cellInput = (i, s, r, c, className) => (
@@ -352,7 +356,7 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
     <div className="tour-page tour-editor">
       <div className="tour-row">
         <span className={`tour-pill ${card.status}`}>{STATUS_LABEL[card.status]}</span>
-        <span>Game {card.game} · {card.type} · uploaded {(card.uploaded_at || '').slice(11, 16)}</span>
+        <span>Game {card.game} · {variantOf(card)} · uploaded {(card.uploaded_at || '').slice(11, 16)}</span>
       </div>
       {(card.problems || []).map((p) => <p key={p} className="tour-error">{p}</p>)}
       {card.duplicate_of && (
@@ -371,18 +375,13 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
         <p>Compare what was read with the photo, and correct it to match the card.</p>
         <p><strong>Players:</strong> type each UBN; the member&rsquo;s name appears beside it,
           which catches a mistyped number. <strong>Remove</strong> anyone read by mistake.</p>
-        {full ? (
-          <p><strong>Cells:</strong> enter every cell exactly as written: a number, or{' '}
-            <code>x</code> for a strike in a game or jackpot. The Score and Points written on
-            the card are checked against the games, as on the Practice page:{' '}
-            <span className="tour-warning">yellow</span> is a warning,{' '}
-            <span className="tour-error-text">red</span> must be fixed before you can save. The
-            result is always calculated from the games and jackpots, and updates as you type.</p>
-        ) : (
-          <p><strong>Cells:</strong> enter the game cells and jackpots exactly as written, a
-            number or <code>x</code> for a strike. Score and points are calculated from them,
-            and the result below updates as you type.</p>
-        )}
+        <p><strong>Cells:</strong> enter every cell exactly as written: a number, or{' '}
+          <code>x</code> for a strike in a game or jackpot. The Score and Points written on
+          the card are checked against the games, as on the Practice page:{' '}
+          <span className="tour-warning">yellow</span> is a warning,{' '}
+          <span className="tour-error-text">red</span> must be fixed before you can save. The
+          result is always calculated from the games and jackpots, and updates as you type.
+          {double && ' A double card has two sheets, A and B; its result is the two added up.'}</p>
         <p><strong>Save result</strong> counts the card. <strong>Read again</strong> sends it
           back to the AI (for example after an outage). <strong>Reject card</strong> is for a
           photo nobody can read: the players&rsquo; game stays empty until a new photo is
@@ -411,10 +410,13 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
         </button>
       )}
       <div className="tour-sheets">
-      {full ? sheets.map((s, i) => (
+      {sheets.map((s, i) => {
+        const warned = keys(sheetChecks(i).warning_cells);
+        const errored = keys(sheetChecks(i).error_cells);
+        return (
         <div className="tour-scroll" key={i}>
         <table className="tour-grid full">
-          <caption>The card</caption>
+          <caption>{double ? `Sheet ${'AB'[i]}` : 'The card'}</caption>
           <thead><tr><th />{FULL_COLS.map((c) => <th key={c} className={c === 'S' || c === 'P' ? 'sp' : undefined}>{c}</th>)}</tr></thead>
           <tbody>
             {FULL_ROWS.map((r, k) => (
@@ -434,22 +436,8 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
           </tbody>
         </table>
         </div>
-      )) : sheets.map((s, i) => (
-        <table className="tour-grid" key={i}>
-          <caption>{sheets.length > 1 ? `Sheet ${'AB'[i]}` : 'Game cells and jackpots'}</caption>
-          <thead><tr><th />{COLS.map((c) => <th key={c} className={c === 'J' ? 'jcol' : undefined}>{c}</th>)}</tr></thead>
-          <tbody>
-            {ROWS.map((r, k) => (
-              <tr key={r}>
-                <th>{ROW_NAMES[k]}</th>
-                {COLS.map((c) => (r === 7 && c === 'J' ? <td key={c} className="jcol" /> : (
-                  <td key={c} className={c === 'J' ? 'jcol' : undefined}>{cellInput(i, s, r, c)}</td>
-                )))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ))}
+        );
+      })}
       </div>
       <p className="tour-note tour-result">
         Result: <strong>{triplet(check?.result)}</strong> <span className="tour-faint">points · score · baluts, recomputed as you edit</span>
@@ -523,7 +511,7 @@ const TRIPLE = ['points', 'score', 'baluts'];
 function standingsGrid(table) {
   const head = ['Rank', 'Players', 'UBNs'];
   table.games.forEach((g) => TRIPLE.forEach((k) => head.push(
-    `Game ${g.number}${g.type === 'double' ? ' (double)' : ''} ${k}`)));
+    `Game ${g.number}${variantOf(g) === 'double' ? ' (double)' : ''} ${k}`)));
   TRIPLE.forEach((k) => head.push(`Total ${k}`));
   if (table.throwaway) head.push('Throwaway game');
   const rows = table.rows.map((r) => {
@@ -590,7 +578,7 @@ function Standings({ token, tournament, organizer }) {
             <thead>
               <tr>
                 <th className="num">#</th><th className="sticky">Players</th>
-                {table.games.map((g) => <th key={g.number} className="num">Game {g.number}{g.type === 'double' ? ' · double' : ''}</th>)}
+                {table.games.map((g) => <th key={g.number} className="num">Game {g.number}{variantOf(g) === 'double' ? ' · double' : ''}</th>)}
                 <th className="sticky-right num">Total</th>
               </tr>
             </thead>
@@ -630,7 +618,7 @@ function SubmitToAC({ token, tournament }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(null);
   const [error, setError] = useState(null);
-  const doubles = tournament.days.flatMap((d) => d.games.filter((g) => g.type === 'double')
+  const doubles = tournament.days.flatMap((d) => d.games.filter((g) => variantOf(g) === 'double')
     .map((g) => ({ ...g, date: new Date(`${d.date}T12:00:00`) })));
   const game = doubles.length === 1 ? doubles[0] : null;
 
@@ -689,7 +677,7 @@ function SubmitToAC({ token, tournament }) {
 const blankTournament = (branch) => ({
   name: '', branch, throwaway: false, days: [{
     day: 1, date: '', players: 1, games: [
-      { number: 1, type: 'single' }, { number: 2, type: 'single' }, { number: 3, type: 'double' },
+      { number: 1, variant: 'single' }, { number: 2, variant: 'single' }, { number: 3, variant: 'double' },
     ],
   }],
 });
@@ -761,7 +749,7 @@ function Config({ token, onChanged }) {
 function ConfigEditor({ token, id, initial, admin, branches, onDone, onCancel }) {
   const [form, setForm] = useState(() => ({
     name: initial.name, branch: initial.branch, throwaway: !!initial.throwaway,
-    days: initial.days.map((d) => ({ ...d, games: d.games.map((g) => ({ ...g })) })),
+    days: initial.days.map((d) => ({ ...d, games: d.games.map(({ type, ...g }) => ({ ...g, variant: g.variant || type })) })),
   }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -772,7 +760,7 @@ function ConfigEditor({ token, id, initial, admin, branches, onDone, onCancel })
   const setDays = (days) => setForm((f) => ({ ...f, days: locked ? days : renumber(days) }));
   const setDay = (i, fields) => setDays(form.days.map((d, j) => (j === i ? { ...d, ...fields } : d)));
   const maxGame = () => Math.max(0, ...form.days.flatMap((d) => d.games.map((g) => g.number)));
-  const addGame = (i) => setDay(i, { games: [...form.days[i].games, { number: maxGame() + 1, type: 'single' }] });
+  const addGame = (i) => setDay(i, { games: [...form.days[i].games, { number: maxGame() + 1, variant: 'single' }] });
   const setGame = (i, n, fields) => setDay(i, {
     games: form.days[i].games.map((g) => (g.number === n ? { ...g, ...fields } : g)),
   });
@@ -781,13 +769,15 @@ function ConfigEditor({ token, id, initial, admin, branches, onDone, onCancel })
     const last = form.days[form.days.length - 1];
     setDays([...form.days, {
       day: Math.max(0, ...form.days.map((d) => d.day)) + 1, date: nextDate(last && last.date),
-      players: 1, games: [{ number: maxGame() + 1, type: 'single' }],
+      players: 1, games: [{ number: maxGame() + 1, variant: 'single' }],
     }]);
   };
 
   const save = () => {
     setBusy(true); setError(null);
-    post('config/save', token, { tournament: id, config: JSON.stringify(form) })
+    // `type` too, for a server from before 2026-11-27 (see variantOf). Remove after a release.
+    const config = { ...form, days: form.days.map((d) => ({ ...d, games: d.games.map((g) => ({ ...g, type: g.variant })) })) };
+    post('config/save', token, { tournament: id, config: JSON.stringify(config) })
       .then(onDone).catch((e) => setError(e.message)).finally(() => setBusy(false));
   };
   const remove = () => {
@@ -841,8 +831,8 @@ function ConfigEditor({ token, id, initial, admin, branches, onDone, onCancel })
           {d.games.map((g) => (
             <div key={g.number} className="tour-row tour-game">
               <span>Game {g.number}</span>
-              <select value={g.type} disabled={g.has_cards} aria-label={`Game ${g.number} type`}
-                      onChange={(e) => setGame(i, g.number, { type: e.target.value })}>
+              <select value={g.variant} disabled={g.has_cards} aria-label={`Game ${g.number} variant`}
+                      onChange={(e) => setGame(i, g.number, { variant: e.target.value })}>
                 <option value="single">single</option>
                 <option value="double">double</option>
               </select>

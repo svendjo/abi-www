@@ -94,19 +94,78 @@ const DEFAULT_SETTINGS = {
   // A blank Score/Points cell takes its computed value (flagged as a warning) instead
   // of refusing the card as incomplete. Game and Jackpot cells must still be filled.
   allow_score_points_empty: true,
-  // Skip the orientation check for a photo wider than tall (~3 s faster). Off by
-  // default: wrong for portrait-format cards (BUDABAL, America's Cup) shot sideways.
-  assume_landscape: false,
+  // "Fixed photo orientation": single scorecards are photographed in landscape and
+  // double scorecards in portrait, so the orientation check is skipped (~3 s faster).
+  // Off by default: wrong for portrait-format single cards (BUDABAL, America's Cup)
+  // shot sideways.
+  fixed_orientation: false,
 };
 
 function storedSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-    return { ...DEFAULT_SETTINGS, ...(saved && typeof saved === 'object' ? saved : {}) };
+    const settings = { ...DEFAULT_SETTINGS, ...(saved && typeof saved === 'object' ? saved : {}) };
+    // Called `assume_landscape` until 2026-11: carry a saved choice over once.
+    if ('assume_landscape' in settings) {
+      if (!(saved && 'fixed_orientation' in saved)) settings.fixed_orientation = settings.assume_landscape;
+      delete settings.assume_landscape;
+    }
+    return settings;
   } catch (e) {
     return { ...DEFAULT_SETTINGS };   // storage unavailable or corrupt: defaults
   }
 }
+
+// Single or double scorecard: the member picks it before reading, and this device
+// remembers the last choice (it is sent with every /read as `variant`).
+const VARIANT_KEY = 'balutEyeVariant';
+
+function storedVariant() {
+  try {
+    return localStorage.getItem(VARIANT_KEY) === 'double' ? 'double' : 'single';
+  } catch (e) {
+    return 'single';
+  }
+}
+
+function storeVariant(variant) {
+  try {
+    localStorage.setItem(VARIANT_KEY, variant);
+  } catch (e) {
+    /* storage unavailable -- the choice just won't outlive the page */
+  }
+}
+
+// One file for a double card: Sheet A, Sheet B and the results box, stacked.
+function doubleCardRows(grids, results) {
+  const blank = Array(8).fill('');
+  const total = (k) => results.reduce((sum, r) => sum + (r ? r[k] : 0), 0);
+  return [
+    ['Sheet A', ...Array(7).fill('')], ...grids[0], blank,
+    ['Sheet B', ...Array(7).fill('')], ...grids[1], blank,
+    ['', 'Score', 'Points', 'Baluts'],
+    ...results.map((r, i) => [`Sheet ${'AB'[i]}`, r?.score ?? '', r?.points ?? '', r?.baluts ?? '']),
+    ['Total', total('score'), total('points'), total('baluts')],
+  ];
+}
+
+// The results box under a double card's sheets: Score / Points / Baluts for each sheet
+// and the total, computed by the server from the games and jackpots -- never read.
+const ResultsBox = ({ results }) => {
+  if (!results) return null;
+  const total = (k) => results.reduce((sum, r) => sum + (r ? r[k] : 0), 0);
+  return (
+    <table className="results-box">
+      <thead><tr><th /><th>Score</th><th>Points</th><th>Baluts</th></tr></thead>
+      <tbody>
+        {results.map((r, i) => (
+          <tr key={i}><th>Sheet {'AB'[i]}</th><td>{r?.score}</td><td>{r?.points}</td><td>{r?.baluts}</td></tr>
+        ))}
+        <tr className="total"><th>Total</th><td>{total('score')}</td><td>{total('points')}</td><td>{total('baluts')}</td></tr>
+      </tbody>
+    </table>
+  );
+};
 
 function storeSettings(settings) {
   try {
@@ -375,14 +434,20 @@ const InfoButton = ({ children }) => {
 
 function App() {
   const [image, setImage] = useState(null);
-  const [grid, setGrid] = useState(null);
+  // The read card: one grid per sheet (a single card has one, a double card two --
+  // Sheet A and Sheet B). Every per-sheet state below is an array in sheet order.
+  const [grids, setGrids] = useState(null);
+  const [variant, setVariant] = useState(storedVariant);    // the variant to read next
+  const chooseVariant = (v) => { setVariant(v); storeVariant(v); };
+  const [results, setResults] = useState(null);             // per sheet {points, score, baluts}
+  const [editResults, setEditResults] = useState(null);     // the same, for the edit copy
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(false);
   // Result modal: shown after a successful read.
   const [showResult, setShowResult] = useState(false);
   const [feedbackMode, setFeedbackMode] = useState('none'); // 'none' | 'up' | 'down'
-  const [editGrid, setEditGrid] = useState(null);           // working copy for 'down'
-  const [editable, setEditable] = useState(null);           // which cells may be edited
+  const [editGrids, setEditGrids] = useState(null);         // working copies for 'down'
+  const [editables, setEditables] = useState(null);         // which cells may be edited
   const [focusedCell, setFocusedCell] = useState(null);     // "r,c" of the focused edit input (drives the strike bubble)
   // Consistency issues come from two places and must not be conflated. `read*` are
   // the issues in the grid the READ and ACCEPT dialogs render (from /read, or from
@@ -390,10 +455,10 @@ function App() {
   // `edit*` track the live edit grid via /verify on every keystroke; they gate Submit.
   // Sharing one set let a user clear the red in the decline panel, press Back, and
   // then accept the still-broken original read.
-  const [readWarningCells, setReadWarningCells] = useState([]);
-  const [readErrorCells, setReadErrorCells] = useState([]);
-  const [editWarningCells, setEditWarningCells] = useState([]);
-  const [editErrorCells, setEditErrorCells] = useState([]);
+  const [readWarningCells, setReadWarningCells] = useState([[]]);   // per sheet
+  const [readErrorCells, setReadErrorCells] = useState([[]]);
+  const [editWarningCells, setEditWarningCells] = useState([[]]);
+  const [editErrorCells, setEditErrorCells] = useState([[]]);
   const [rotation, setRotation] = useState(0);              // OSD rotation (deg CW) the server applied
   const [previewSrc, setPreviewSrc] = useState(null);       // photo re-oriented to match the read
   const editSeededRef = useRef(false);                      // skip re-verifying the initial /read grid
@@ -602,28 +667,35 @@ function App() {
   // run (initial seed from /read) is skipped -- those issues already came from /read.
   // The read's id lets the server keep flagging the Score/Points cells that were blank
   // on the card, as the Tournament editor's re-check does.
+  // A double card's sheets are checked one by one (`sheet` a|b), each against its own
+  // read; the results box follows the `result` each check returns.
   useEffect(() => {
-    if (!editGrid) return undefined;
+    if (!editGrids) return undefined;
     if (!editSeededRef.current) { editSeededRef.current = true; return undefined; }
+    const double = editGrids.length > 1;
     const timer = setTimeout(() => {
-      const form = new FormData();
-      form.append('grid', JSON.stringify(editGrid));
-      if (resultId) form.append('id', resultId);
-      fetch(VERIFY_URL, { method: 'POST', body: form, headers: authHeaders() })
-        .then((res) => {
-          if (sessionRefused(res)) sessionExpired();
-          return res.ok ? res.json() : null;
-        })
-        .then((data) => {
-          if (data) {
-            setEditWarningCells(data.warning_cells || []);
-            setEditErrorCells(data.error_cells || []);
+      Promise.all(editGrids.map((g, i) => {
+        const form = new FormData();
+        form.append('grid', JSON.stringify(g));
+        if (resultId) form.append('id', resultId);
+        if (double) form.append('sheet', 'ab'[i]);
+        return fetch(VERIFY_URL, { method: 'POST', body: form, headers: authHeaders() })
+          .then((res) => {
+            if (sessionRefused(res)) sessionExpired();
+            return res.ok ? res.json() : null;
+          });
+      }))
+        .then((all) => {
+          if (all.every(Boolean)) {
+            setEditWarningCells(all.map((d) => d.warning_cells || []));
+            setEditErrorCells(all.map((d) => d.error_cells || []));
+            setEditResults(all.map((d) => d.result || null));
           }
         })
         .catch((e) => console.error('Verify error:', e));
     }, 300);
     return () => clearTimeout(timer);
-  }, [editGrid, resultId, sessionExpired]);
+  }, [editGrids, resultId, sessionExpired]);
 
   // Re-orient the photo to match what the server read. `rotation` (deg CW) is
   // relative to the browser's EXIF-oriented rendering, so we load the photo the
@@ -664,24 +736,29 @@ function App() {
         setImage(e.target.result);
       };
       reader.readAsDataURL(file);
-      setGrid(null);
+      setGrids(null);
       setStatus(null);
     }
   };
 
   // Apply a successful read (from either reader) to all the view state.
   const applyRead = (data) => {
-    setGrid(data.grid);
-    setEditable(data.editable);
-    setReadWarningCells(data.warning_cells || []);
-    setReadErrorCells(data.error_cells || []);
-    setEditWarningCells(data.warning_cells || []);
-    setEditErrorCells(data.error_cells || []);
+    // `sheets` holds one entry per sheet; a server from before double cards only sent
+    // the single card's fields at the top level.
+    const sheets = data.sheets || [data];
+    setGrids(sheets.map((sh) => sh.grid));
+    setEditables(sheets.map((sh) => sh.editable));
+    setResults(sheets.map((sh) => sh.result || null));
+    setEditResults(sheets.map((sh) => sh.result || null));
+    setReadWarningCells(sheets.map((sh) => sh.warning_cells || []));
+    setReadErrorCells(sheets.map((sh) => sh.error_cells || []));
+    setEditWarningCells(sheets.map((sh) => sh.warning_cells || []));
+    setEditErrorCells(sheets.map((sh) => sh.error_cells || []));
     // The fallback has no geometry stage, so it reports no rotation -- the preview
     // then stays as the browser drew it, which is the best we can do.
     setRotation(data.rotation || 0);
     editSeededRef.current = false;
-    setEditGrid(data.grid.map((row) => row.map((v) => (v === '' || v == null ? '' : String(v)))));
+    setEditGrids(sheets.map((sh) => sh.grid.map((row) => row.map((v) => (v === '' || v == null ? '' : String(v))))));
     setResultId(data.id);
     setFeedbackMode('none');
     setSubmitState('idle');
@@ -710,7 +787,7 @@ function App() {
     setLoading(true);
     setReader('abi');
     setStatus(null);
-    setGrid(null);
+    setGrids(null);
 
     // The ORIGINAL bytes go up, in whatever format the file picker handed us -- the
     // canvas re-encode above only feeds the preview. The server reads anything Pillow
@@ -723,6 +800,7 @@ function App() {
     // Practice is for signed-in members (the button below asks for a sign-in first),
     // and the member's settings ride along with every read.
     formData.append('settings', JSON.stringify(settings));
+    formData.append('variant', variant);
 
     try {
       const response = await fetch(READ_URL, {
@@ -787,19 +865,20 @@ function App() {
     setFeedbackMode('down'); // pan left
   };
 
-  const updateCell = (r, c, value) => {
+  const updateCell = (i, r, c, value) => {
     // In a strike column (game + Jackpot) a standalone 0 isn't a legal value -- a
     // strike is entered via the x-bubble. Ignore it so the numpad can't produce a
     // bogus 0. (Digits, "x", and numbers containing 0 like 10/20 pass through.)
     if (STRIKE_COLS.has(c) && /^0+$/.test(value.trim())) return;
-    setEditGrid((prev) =>
-      prev.map((row, ri) => (ri === r ? row.map((v, ci) => (ci === c ? value : v)) : row))
-    );
+    setEditGrids((prev) => prev.map((g, gi) => (gi !== i ? g
+      : g.map((row, ri) => (ri === r ? row.map((v, ci) => (ci === c ? value : v)) : row)))));
   };
 
   // .ibf = "International Balut Format" -- the plain-text scorecard export (see download.js).
-  const downloadScorecardIBF = () => downloadIBF(grid, 'scorecard');
-  const downloadScorecardXLSX = () => downloadXLSX(grid, 'scorecard', 'Scorecard');
+  // A double card is ONE file: both sheets and the results box, stacked.
+  const exportRows = () => (grids.length > 1 ? doubleCardRows(grids, results || []) : grids[0]);
+  const downloadScorecardIBF = () => downloadIBF(exportRows(), 'scorecard');
+  const downloadScorecardXLSX = () => downloadXLSX(exportRows(), 'scorecard', 'Scorecard');
 
   const submitCorrection = async () => {
     setSubmitState('saving');
@@ -807,17 +886,23 @@ function App() {
       // Normalize the edit grid to canonical form (numeric strings -> numbers; "x"
       // strikes and labels stay as-is) for both storage and display, so feedback/
       // training and the accept dialog match the read dialog's representation.
-      const canonical = editGrid.map((row) => row.map(toGridValue));
-      const form = new FormData();
-      form.append('id', resultId);
-      form.append('grid', JSON.stringify(canonical));
-      const res = await fetch(SUBMIT_URL, { method: 'POST', body: form, headers: authHeaders() });
-      if (sessionRefused(res)) sessionExpired();
-      if (!res.ok) throw new Error(`Server responded ${res.status}`);
-      // Promote the corrected grid so the accept dialog renders and exports the
-      // player's corrections, not the original read -- and with it the edit grid's
-      // issues, which are now the ones the displayed grid actually has.
-      setGrid(canonical);
+      // A double card sends each sheet with its letter (11-feedback-a.csv, -b).
+      const canonical = editGrids.map((g) => g.map((row) => row.map(toGridValue)));
+      for (let i = 0; i < canonical.length; i += 1) {
+        const form = new FormData();
+        form.append('id', resultId);
+        form.append('grid', JSON.stringify(canonical[i]));
+        if (canonical.length > 1) form.append('sheet', 'ab'[i]);
+        // eslint-disable-next-line no-await-in-loop
+        const res = await fetch(SUBMIT_URL, { method: 'POST', body: form, headers: authHeaders() });
+        if (sessionRefused(res)) sessionExpired();
+        if (!res.ok) throw new Error(`Server responded ${res.status}`);
+      }
+      // Promote the corrected grids so the accept dialog renders and exports the
+      // player's corrections, not the original read -- and with them the edit grids'
+      // issues and results, which are now the ones the displayed card actually has.
+      setGrids(canonical);
+      setResults(editResults);
       setReadWarningCells(editWarningCells);
       setReadErrorCells(editErrorCells);
       setSubmitState('done');
@@ -844,14 +929,24 @@ function App() {
   // Cells a consistency check flags, as Sets of "r,c" keys for quick lookup. The
   // read/accept dialogs highlight (and gate on) the issues of the grid they render;
   // the decline dialog highlights (and gates on) the issues of the grid being edited.
-  const cellSet = (cells) => new Set(cells.map(([r, c]) => `${r},${c}`));
-  const warnedSet = cellSet(readWarningCells);
-  const erroredSet = cellSet(readErrorCells);
-  const editWarnedSet = cellSet(editWarningCells);
-  const editErroredSet = cellSet(editErrorCells);
-  const hasWarnings = readWarningCells.length > 0;
-  const hasErrors = readErrorCells.length > 0;      // blocks accept (thumbs-up)
-  const editHasErrors = editErrorCells.length > 0;  // blocks submit
+  const cellSet = (cells) => new Set((cells || []).map(([r, c]) => `${r},${c}`));
+  const warnedSets = readWarningCells.map(cellSet);       // per sheet
+  const erroredSets = readErrorCells.map(cellSet);
+  const editWarnedSets = editWarningCells.map(cellSet);
+  const editErroredSets = editErrorCells.map(cellSet);
+  const any = (perSheet) => perSheet.some((cells) => cells.length > 0);
+  const hasWarnings = any(readWarningCells);
+  const hasErrors = any(readErrorCells);            // blocks accept (thumbs-up)
+  const editHasErrors = any(editErrorCells);        // blocks submit
+  const isDouble = (grids || []).length > 1;
+  // A double card's sheets, each under its name; a single card's one grid as before.
+  const sheetCaption = (i) => (isDouble ? <h3 className="sheet-caption">Sheet {'AB'[i]}</h3> : null);
+  const readTables = (grids || []).map((g, i) => (
+    <div className="result-table-wrap" key={i}>
+      {sheetCaption(i)}
+      <ResultTable grid={g} warned={warnedSets[i]} errored={erroredSets[i]} />
+    </div>
+  ));
 
   // Photo preview shown inside every result dialog, above the rendered table.
   // previewSrc is the photo re-oriented (upright) to match the recognized grid.
@@ -871,8 +966,11 @@ function App() {
         <LoginButton loggedIn={loggedIn} onClick={openLogin} />
         <InfoButton>
           <p><strong>Balut Eye</strong> reads the handwritten numbers off a photo of a Balut scorecard.</p>
-          <p>Accept the terms, upload a flat, well-lit photo where the
-            10&times;8 table fills the frame, then press <strong>Read Scorecard</strong>.</p>
+          <p>Accept the terms, choose <strong>Single</strong> or <strong>Double scorecard</strong>,
+            upload a flat, well-lit photo where the card fills the frame, then press
+            <strong> Read Scorecard</strong>.</p>
+          <p>A double scorecard holds two sheets, A and B. Both are read, checked and corrected
+            like a single card, and the results box under them adds them up for you.</p>
           <p>Practice is for signed-in members. If <strong>Balut Eye</strong> can't read the
             card (it can't line it up, or it finds a game cell empty), <strong>Grok</strong> reads
             the photo directly. That sends the picture — including the name header — to xAI.</p>
@@ -927,12 +1025,23 @@ function App() {
         {tab === 'practice' && (
         <>
         {loggedIn ? (
+          <>
+          <div className="variant-choice" role="radiogroup" aria-label="Scorecard variant">
+            {['single', 'double'].map((v) => (
+              <label key={v} className={variant === v ? 'on' : ''}>
+                <input type="radio" name="variant" value={v} checked={variant === v}
+                       onChange={() => chooseVariant(v)} disabled={loading} />
+                {v === 'single' ? 'Single scorecard' : 'Double scorecard'}
+              </label>
+            ))}
+          </div>
           <div className="controls-container">
             <CameraButton onChange={handleImageUpload} />
             <button onClick={handleSubmit} disabled={!image || loading || !accepted}>
               {loading ? 'Reading…' : 'Read scorecard'}
             </button>
           </div>
+          </>
         ) : (
           <div className="controls-container">
             <button type="button" onClick={openLogin}>Sign in to read scorecards</button>
@@ -953,7 +1062,7 @@ function App() {
         <div className="copyright">© {new Date().getFullYear()} S.K.J. All rights reserved. v1.0</div>
       </div>
 
-      {showResult && grid && (
+      {showResult && grids && (
         <div className="result-overlay" onClick={closeResult}>
           <div
             className="result-modal"
@@ -994,19 +1103,28 @@ function App() {
                   <h2>Bad read</h2>
                   <div className="result-scroll">
                     {imagePreview}
-                    <div className="result-table-wrap">
-                      {editGrid && (
+                    {editGrids && editGrids.map((g, i) => (
+                      <div className="result-table-wrap" key={i}>
+                        {sheetCaption(i)}
                         <EditableTable
-                          editGrid={editGrid}
-                          editable={editable}
-                          onCell={updateCell}
-                          warned={editWarnedSet}
-                          errored={editErroredSet}
-                          focusedCell={focusedCell}
-                          onFocusCell={setFocusedCell}
+                          editGrid={g}
+                          editable={editables?.[i]}
+                          onCell={(r, c, v) => updateCell(i, r, c, v)}
+                          warned={editWarnedSets[i]}
+                          errored={editErroredSets[i]}
+                          // Each sheet's inputs are keyed "i:r,c", so only one strike
+                          // bubble shows at a time across both sheets.
+                          focusedCell={focusedCell?.startsWith(`${i}:`) ? focusedCell.slice(2) : null}
+                          onFocusCell={(f) => setFocusedCell((prev) => {
+                            const mine = prev?.startsWith(`${i}:`) ? prev.slice(2) : null;
+                            const next = typeof f === 'function' ? f(mine) : f;
+                            if (next) return `${i}:${next}`;
+                            return mine ? null : prev;
+                          })}
                         />
-                      )}
-                    </div>
+                      </div>
+                    ))}
+                    {isDouble && <ResultsBox results={editResults} />}
                   </div>
                   {submitState === 'done' ? (
                     <>
@@ -1059,12 +1177,11 @@ function App() {
                       correct the sheet.</p>
                     <p>Press 👍 if it looks right, or 👎 to fix any wrong numbers.</p>
                   </InfoButton>
-                  <h2>Scorecard</h2>
+                  <h2>{isDouble ? 'Double scorecard' : 'Scorecard'}</h2>
                   <div className="result-scroll">
                     {imagePreview}
-                    <div className="result-table-wrap">
-                      <ResultTable grid={grid} warned={warnedSet} errored={erroredSet} />
-                    </div>
+                    {readTables}
+                    {isDouble && <ResultsBox results={results} />}
                   </div>
                   <p className="result-prompt">
                     {hasErrors
@@ -1111,14 +1228,18 @@ function App() {
                   <h2>Scorecard ready</h2>
                   <div className="result-scroll">
                     {imagePreview}
-                    <div className="result-table-wrap checked">
-                      <div className="scorecard-stamp">
-                        <ResultTable grid={grid} warned={warnedSet} errored={erroredSet} />
-                        {!hasWarnings && !hasErrors && (
-                          <span className="scorecard-check" aria-hidden="true">✓</span>
-                        )}
+                    {(grids || []).map((g, i) => (
+                      <div className="result-table-wrap checked" key={i}>
+                        {sheetCaption(i)}
+                        <div className="scorecard-stamp">
+                          <ResultTable grid={g} warned={warnedSets[i]} errored={erroredSets[i]} />
+                          {!hasWarnings && !hasErrors && (
+                            <span className="scorecard-check" aria-hidden="true">✓</span>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    ))}
+                    {isDouble && <ResultsBox results={results} />}
                   </div>
                   <div className="result-actions">
                     <button
@@ -1206,14 +1327,14 @@ function App() {
                   <label className="settings-toggle">
                     <input
                       type="checkbox"
-                      checked={settings.assume_landscape}
-                      onChange={(e) => updateSetting('assume_landscape', e.target.checked)}
+                      checked={settings.fixed_orientation}
+                      onChange={(e) => updateSetting('fixed_orientation', e.target.checked)}
                     />
-                    <span>My photos are taken in landscape</span>
+                    <span>Fixed photo orientation</span>
                   </label>
                   <p className="settings-help">
-                    {settings.assume_landscape
-                      ? 'A wide photo is taken as upright, so reads are about 3 seconds faster. Turn this off for portrait cards photographed sideways.'
+                    {settings.fixed_orientation
+                      ? 'You photograph single scorecards in landscape and double scorecards in portrait, so the orientation check is skipped and reads are about 3 seconds faster. Turn this off for portrait single cards photographed sideways.'
                       : 'Every photo is checked for which way up it is.'}
                   </p>
                   <p className="settings-help">Settings are saved on this device.</p>
