@@ -118,13 +118,6 @@ button:disabled {
 }
 
 /* Result table (the 8x10 grid) */
-.result-container {
-  margin-bottom: 2rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
 .result-table {
   border-collapse: collapse;
   background: rgba(0, 0, 0, 0.8);
@@ -179,17 +172,6 @@ button:disabled {
   vertical-align: middle;
 }
 
-.saved-note {
-  font-size: 0.8rem;
-  color: #cccccc;
-  margin-top: 0.75rem;
-}
-
-.saved-note code {
-  color: #aedd8f;
-}
-
-/* Image container */
 /* Result bubble (errors / status) */
 .result-bubble-container {
   width: 100%;
