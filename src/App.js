@@ -104,13 +104,7 @@ const DEFAULT_SETTINGS = {
 function storedSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-    const settings = { ...DEFAULT_SETTINGS, ...(saved && typeof saved === 'object' ? saved : {}) };
-    // Called `assume_landscape` until 2026-11: carry a saved choice over once.
-    if ('assume_landscape' in settings) {
-      if (!(saved && 'fixed_orientation' in saved)) settings.fixed_orientation = settings.assume_landscape;
-      delete settings.assume_landscape;
-    }
-    return settings;
+    return { ...DEFAULT_SETTINGS, ...(saved && typeof saved === 'object' ? saved : {}) };
   } catch (e) {
     return { ...DEFAULT_SETTINGS };   // storage unavailable or corrupt: defaults
   }
@@ -743,9 +737,7 @@ function App() {
 
   // Apply a successful read (from either reader) to all the view state.
   const applyRead = (data) => {
-    // `sheets` holds one entry per sheet; a server from before double cards only sent
-    // the single card's fields at the top level.
-    const sheets = data.sheets || [data];
+    const sheets = data.sheets;   // one entry per sheet
     setGrids(sheets.map((sh) => sh.grid));
     setEditables(sheets.map((sh) => sh.editable));
     setResults(sheets.map((sh) => sh.result || null));

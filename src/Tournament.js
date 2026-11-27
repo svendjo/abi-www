@@ -52,10 +52,6 @@ async function post(path, token, fields) {
 let picked = { tid: null, game: null };
 
 // points · score · baluts -- the ranking order, everywhere.
-// A game's or card's single/double. The server called it `type` until 2026-11-27; until
-// that server is deployed and its data migrated, accept both. Remove after a release.
-const variantOf = (x) => x.variant || x.type;
-
 const triplet = (r) => (r ? `${r.points} · ${r.score} · ${r.baluts}` : '');
 
 // The same, for tables: points first and strongest, since they decide the rank.
@@ -276,7 +272,7 @@ function Review({ token, tournament, onCounts }) {
           <li key={c.id}>
             <button type="button" className="tour-card" onClick={() => openCard(c.id)}>
               <span className={`tour-pill ${c.status}`}>{STATUS_LABEL[c.status]}</span>
-              <span>Game {c.game} · {variantOf(c)}</span>
+              <span>Game {c.game} · {c.variant}</span>
               <span>{(c.players || []).map((p) => `${p.name} ${p.ubn}`).join(' & ')}</span>
               <span className="tour-faint">{(c.problems || [])[0] || triplet(c.result)}</span>
             </button>
@@ -301,7 +297,7 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
       const ps = (b.card.players || []).map((p) => ({ name: p.name || '', ubn: p.ubn || '' }));
       while (ps.length < (b.card.players_expected || 1)) ps.push({ name: '', ubn: '' });
       setPlayers(ps);
-      const n = variantOf(b.card) === 'double' ? 2 : 1;
+      const n = b.card.variant === 'double' ? 2 : 1;
       const empty = () => Array.from({ length: 10 }, () => Array(8).fill(''));
       setSheets(b.sheets.length === n ? b.sheets : Array.from({ length: n }, empty));
     }).catch((e) => setError(e.message));
@@ -343,7 +339,7 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
   // `warnings` name the sheet. A single card's are at the top level.
   const sheetChecks = (i) => (checks.sheets ? checks.sheets[i] : checks) || {};
   const errors = checks.errors || [];
-  const double = variantOf(card) === 'double';
+  const double = card.variant === 'double';
   const setCell = (i, r, c, v) => setSheets((prev) => prev.map((s, j) => (j !== i ? s
     : s.map((row, k) => (k !== r ? row : row.map((x, m) => (m === c ? v : x)))))));
   const cellInput = (i, s, r, c, className) => (
@@ -356,7 +352,7 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
     <div className="tour-page tour-editor">
       <div className="tour-row">
         <span className={`tour-pill ${card.status}`}>{STATUS_LABEL[card.status]}</span>
-        <span>Game {card.game} · {variantOf(card)} · uploaded {(card.uploaded_at || '').slice(11, 16)}</span>
+        <span>Game {card.game} · {card.variant} · uploaded {(card.uploaded_at || '').slice(11, 16)}</span>
       </div>
       {(card.problems || []).map((p) => <p key={p} className="tour-error">{p}</p>)}
       {card.duplicate_of && (
@@ -511,7 +507,7 @@ const TRIPLE = ['points', 'score', 'baluts'];
 function standingsGrid(table) {
   const head = ['Rank', 'Players', 'UBNs'];
   table.games.forEach((g) => TRIPLE.forEach((k) => head.push(
-    `Game ${g.number}${variantOf(g) === 'double' ? ' (double)' : ''} ${k}`)));
+    `Game ${g.number}${g.variant === 'double' ? ' (double)' : ''} ${k}`)));
   TRIPLE.forEach((k) => head.push(`Total ${k}`));
   if (table.throwaway) head.push('Throwaway game');
   const rows = table.rows.map((r) => {
@@ -578,7 +574,7 @@ function Standings({ token, tournament, organizer }) {
             <thead>
               <tr>
                 <th className="num">#</th><th className="sticky">Players</th>
-                {table.games.map((g) => <th key={g.number} className="num">Game {g.number}{variantOf(g) === 'double' ? ' · double' : ''}</th>)}
+                {table.games.map((g) => <th key={g.number} className="num">Game {g.number}{g.variant === 'double' ? ' · double' : ''}</th>)}
                 <th className="sticky-right num">Total</th>
               </tr>
             </thead>
@@ -618,7 +614,7 @@ function SubmitToAC({ token, tournament }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(null);
   const [error, setError] = useState(null);
-  const doubles = tournament.days.flatMap((d) => d.games.filter((g) => variantOf(g) === 'double')
+  const doubles = tournament.days.flatMap((d) => d.games.filter((g) => g.variant === 'double')
     .map((g) => ({ ...g, date: new Date(`${d.date}T12:00:00`) })));
   const game = doubles.length === 1 ? doubles[0] : null;
 
@@ -749,7 +745,7 @@ function Config({ token, onChanged }) {
 function ConfigEditor({ token, id, initial, admin, branches, onDone, onCancel }) {
   const [form, setForm] = useState(() => ({
     name: initial.name, branch: initial.branch, throwaway: !!initial.throwaway,
-    days: initial.days.map((d) => ({ ...d, games: d.games.map(({ type, ...g }) => ({ ...g, variant: g.variant || type })) })),
+    days: initial.days.map((d) => ({ ...d, games: d.games.map((g) => ({ ...g })) })),
   }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -775,9 +771,7 @@ function ConfigEditor({ token, id, initial, admin, branches, onDone, onCancel })
 
   const save = () => {
     setBusy(true); setError(null);
-    // `type` too, for a server from before 2026-11-27 (see variantOf). Remove after a release.
-    const config = { ...form, days: form.days.map((d) => ({ ...d, games: d.games.map((g) => ({ ...g, type: g.variant })) })) };
-    post('config/save', token, { tournament: id, config: JSON.stringify(config) })
+    post('config/save', token, { tournament: id, config: JSON.stringify(form) })
       .then(onDone).catch((e) => setError(e.message)).finally(() => setBusy(false));
   };
   const remove = () => {
