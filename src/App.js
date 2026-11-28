@@ -878,18 +878,15 @@ function App() {
       // Normalize the edit grid to canonical form (numeric strings -> numbers; "x"
       // strikes and labels stay as-is) for both storage and display, so feedback/
       // training and the accept dialog match the read dialog's representation.
-      // A double card sends each sheet with its letter (11-feedback-a.csv, -b).
+      // The whole card in one request: a double card's Sheet A and Sheet B together
+      // (one 11-feedback.csv, Sheet B's rows under Sheet A's).
       const canonical = editGrids.map((g) => g.map((row) => row.map(toGridValue)));
-      for (let i = 0; i < canonical.length; i += 1) {
-        const form = new FormData();
-        form.append('id', resultId);
-        form.append('grid', JSON.stringify(canonical[i]));
-        if (canonical.length > 1) form.append('sheet', 'ab'[i]);
-        // eslint-disable-next-line no-await-in-loop
-        const res = await fetch(SUBMIT_URL, { method: 'POST', body: form, headers: authHeaders() });
-        if (sessionRefused(res)) sessionExpired();
-        if (!res.ok) throw new Error(`Server responded ${res.status}`);
-      }
+      const form = new FormData();
+      form.append('id', resultId);
+      form.append('sheets', JSON.stringify(canonical));
+      const res = await fetch(SUBMIT_URL, { method: 'POST', body: form, headers: authHeaders() });
+      if (sessionRefused(res)) sessionExpired();
+      if (!res.ok) throw new Error(`Server responded ${res.status}`);
       // Promote the corrected grids so the accept dialog renders and exports the
       // player's corrections, not the original read -- and with them the edit grids'
       // issues and results, which are now the ones the displayed card actually has.
