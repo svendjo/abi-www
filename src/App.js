@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './App.css';
 import { apiBase } from './config';
 import Tournament from './Tournament';
+import { readParam, writeParams } from './urlState';
 import { CameraButton } from './PhotoButtons';
 import { downloadIBF, downloadXLSX } from './download';
 import matrixTL from './assets/background-matrix-tl.jpg';
@@ -110,24 +111,10 @@ function storedSettings() {
   }
 }
 
-// Single or double scorecard: the member picks it before reading, and this device
-// remembers the last choice (it is sent with every /read as `variant`).
-const VARIANT_KEY = 'balutEyeVariant';
-
-function storedVariant() {
-  try {
-    return localStorage.getItem(VARIANT_KEY) === 'double' ? 'double' : 'single';
-  } catch (e) {
-    return 'single';
-  }
-}
-
-function storeVariant(variant) {
-  try {
-    localStorage.setItem(VARIANT_KEY, variant);
-  } catch (e) {
-    /* storage unavailable -- the choice just won't outlive the page */
-  }
+// Single or double scorecard: the member picks it before reading (it is sent with
+// every /read as `variant`). The URL keeps it (?variant=double); without one, Single.
+function urlVariant() {
+  return readParam('variant') === 'double' ? 'double' : 'single';
 }
 
 // One file for a double card: Sheet A, Sheet B and the results box, stacked.
@@ -431,8 +418,8 @@ function App() {
   // The read card: one grid per sheet (a single card has one, a double card two --
   // Sheet A and Sheet B). Every per-sheet state below is an array in sheet order.
   const [grids, setGrids] = useState(null);
-  const [variant, setVariant] = useState(storedVariant);    // the variant to read next
-  const chooseVariant = (v) => { setVariant(v); storeVariant(v); };
+  const [variant, setVariant] = useState(urlVariant);       // the variant to read next
+  const chooseVariant = (v) => setVariant(v);
   const [results, setResults] = useState(null);             // per sheet {points, score, baluts}
   const [editResults, setEditResults] = useState(null);     // the same, for the edit copy
   const [status, setStatus] = useState(null);
@@ -472,7 +459,16 @@ function App() {
   // The two tabs: 'practice' (read one card well -- everything built so far) and
   // 'tournament' (read every card; see Tournament.js). The info and sign-in buttons
   // and the terms sit outside the tabs.
-  const [tab, setTab] = useState('practice');
+  const [tab, setTab] = useState(() => (readParam('tab') === 'tournament' ? 'tournament' : 'practice'));
+  // The URL follows the tab: Practice keeps only its variant, Tournament its own place
+  // (Tournament.js writes id, page, game and day).
+  useEffect(() => {
+    if (tab === 'practice') {
+      writeParams({ tab, variant, id: null, page: null, game: null, day: null });
+    } else {
+      writeParams({ tab, variant: null });
+    }
+  }, [tab, variant]);
   // Whether a read is in flight: drives the spinner. One request covers both readers
   // (the server asks Grok itself when Balut Eye can't read the card).
   const [reader, setReader] = useState(null);

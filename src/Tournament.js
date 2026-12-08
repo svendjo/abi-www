@@ -3,6 +3,7 @@
 // (Config); everyone signed in sees the per-day ranking (Standings). See abi-server/tournament.py for the routes; nothing
 // here reads a card -- the photo goes straight to S3 and the worker reads it.
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isReload, readNumber, readParam, writeParams } from './urlState';
 import { apiBase } from './config';
 import { CameraButton, PhotosButton } from './PhotoButtons';
 import { downloadIBF, downloadXLSX } from './download';
@@ -46,10 +47,14 @@ async function post(path, token, fields) {
   return res.json();
 }
 
-// The tournament and game picked on this visit. Kept in memory only, so they survive
-// switching between Upload, Review and Standings, but a fresh visit starts with
-// nothing selected: no card is ever uploaded to a game nobody chose.
-let picked = { tid: null, game: null };
+// The tournament and game picked on this visit, so they survive switching between
+// Upload, Review and Standings. The URL keeps both (?id=…&game=…, see urlState.js),
+// but the game comes back only when the browser reloads the page: a bookmark or a
+// shared link starts with no game selected, so no card is uploaded to a game nobody
+// chose that day.
+const PAGES = ['upload', 'review', 'standings', 'config'];
+let picked = { tid: readParam('id'), game: isReload() ? readNumber('game') : null };
+if (!picked.game) writeParams({ game: null });
 
 // points · score · baluts -- the ranking order, everywhere.
 const triplet = (r) => (r ? `${r.points} · ${r.score} · ${r.baluts}` : '');
@@ -65,7 +70,8 @@ function Tournament({ token, onSignIn }) {
   const [list, setList] = useState(null);
   const [organizer, setOrganizer] = useState(false);   // an organizer or the admin
   const [tid, setTid] = useState(picked.tid);
-  const [page, setPage] = useState('standings');
+  const [urlPage] = useState(() => (PAGES.includes(readParam('page')) ? readParam('page') : null));
+  const [page, setPage] = useState(urlPage || 'standings');
   const [needsReview, setNeedsReview] = useState(0);
   const [error, setError] = useState(null);
 
@@ -77,9 +83,15 @@ function Tournament({ token, onSignIn }) {
 
   useEffect(() => {
     if (!token) return;
-    load().then((body) => { if (body.organizer) setPage('upload'); })
-      .catch((e) => setError(e.message));
-  }, [token, load]);
+    load().then((body) => {
+      if (body.organizer && !urlPage) setPage('upload');
+      // A tournament in the URL that this member can't see (deleted, or a stale link).
+      if (!body.tournaments.some((t) => t.id === picked.tid)) {
+        picked = { tid: null, game: null };
+        setTid(null);
+      }
+    }).catch((e) => setError(e.message));
+  }, [token, load, urlPage]);
 
   const tournament = useMemo(() => (list || []).find((t) => t.id === tid), [list, tid]);
   // Whether this member runs the picked tournament: the admin runs every one, an
@@ -87,6 +99,11 @@ function Tournament({ token, onSignIn }) {
   const runs = !!(tournament && tournament.organizer);
   // Config needs no tournament picked; Upload and Review need one this member runs.
   const shown = (page === 'config' && organizer) || runs ? page : 'standings';
+
+  // Once the list is in, the URL shows the tournament and the page actually shown.
+  useEffect(() => {
+    if (list) writeParams({ id: tid, page: tid || shown === 'config' ? shown : null });
+  }, [list, tid, shown]);
 
   if (!token) {
     return (
@@ -104,7 +121,11 @@ function Tournament({ token, onSignIn }) {
     <div className="tour-panel">
       <div className="tour-row">
         <select value={tid || ''} aria-label="Tournament"
-                onChange={(e) => { setTid(e.target.value); picked = { tid: e.target.value, game: null }; }}>
+                onChange={(e) => {
+                  setTid(e.target.value);
+                  picked = { tid: e.target.value, game: null };
+                  writeParams({ game: null, day: null });
+                }}>
           <option value="" disabled>Select a tournament</option>
           {list.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
@@ -133,7 +154,9 @@ function Tournament({ token, onSignIn }) {
       {tournament && shown === 'review' && (
         <Review token={token} tournament={tournament} onCounts={setNeedsReview} />
       )}
-      {tournament && shown === 'standings' && <Standings token={token} tournament={tournament} organizer={runs} />}
+      {tournament && shown === 'standings' && (
+        <Standings key={tournament.id} token={token} tournament={tournament} organizer={runs} />
+      )}
     </div>
   );
 }
@@ -164,6 +187,7 @@ function Upload({ token, tournament, onCounts }) {
     setGame(n);
     picked = { tid: tournament.id, game: n };
   };
+  useEffect(() => { writeParams({ game }); }, [game]);
 
   const upload = async () => {
     setBusy(true);
@@ -356,9 +380,20 @@ function CardEditor({ token, tournament, id, onClose, onOpen }) {
       </div>
       {(card.problems || []).map((p) => <p key={p} className="tour-error">{p}</p>)}
       {card.duplicate_of && (
-        <button type="button" className="tour-add" onClick={() => onOpen(card.duplicate_of)}>
-          Open the other card for these players
-        </button>
+        <>
+          <p className="tour-note">
+            {data.holds_result
+              ? 'This card’s result is the one in the standings.'
+              : data.duplicate_holds_result
+                ? 'The other card’s result is the one in the standings.'
+                : 'Neither card’s result is in the standings yet.'}
+            {' '}Reject either card and the other one is checked again, and saved if nothing
+            else is wrong. A rejected card can be read again.
+          </p>
+          <button type="button" className="tour-add" onClick={() => onOpen(card.duplicate_of)}>
+            Open the other card for these players
+          </button>
+        </>
       )}
       <div className="tour-editor-cols">
       <div className="tour-editor-photo">
@@ -521,7 +556,11 @@ function standingsGrid(table) {
 }
 
 function Standings({ token, tournament, organizer }) {
-  const [day, setDay] = useState(tournament.days[0].day);
+  const [day, setDay] = useState(() => {
+    const d = readNumber('day');
+    return tournament.days.some((x) => x.day === d) ? d : tournament.days[0].day;
+  });
+  useEffect(() => { writeParams({ day }); }, [day]);
   const [throwaway, setThrowaway] = useState(false);
   const [table, setTable] = useState(null);
   const [error, setError] = useState(null);
