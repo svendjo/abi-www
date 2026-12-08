@@ -10,8 +10,7 @@ const ENV =
 const CONFIG = {
   'local-dev': { apiBase: 'http://localhost:8080' },
   // api.baluteye.com is a Route 53 alias to CloudFront in front of the balut-api Lambda
-  // function (abi-server/terraform/cloudfront.tf; ECS Express until 2026-12-07), so
-  // moving the backend again won't touch this.
+  // function (abi-server/terraform/cloudfront.tf), so moving the backend won't touch this.
   'aws-prod': { apiBase: 'https://api.baluteye.com' },
 };
 

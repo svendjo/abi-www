@@ -58,7 +58,7 @@ function storeTermsAcceptance(accepted) {
 }
 
 // The session token from /auth/verify. localStorage rather than a cookie: this page
-// is served from baluteye.com and the API from App Runner, so a cookie would have to
+// is served from baluteye.com and the API from api.baluteye.com, so a cookie would have to
 // be SameSite=None; Secure AND paired with an explicit CORS origin list on the server
 // -- the token rides in an Authorization header instead. It survives tab closes and
 // restarts, matching the 30-day session the server issues. The trade is that any
