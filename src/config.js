@@ -12,10 +12,13 @@ const CONFIG = {
   // api.baluteye.com is a Route 53 alias to the ECS Express load balancer
   // (abi-server/terraform/domain.tf), so moving the backend again won't touch this.
   'aws-prod': { apiBase: 'https://api.baluteye.com' },
+  // The Lambda API's test hostname until the cutover (abi-server/terraform/cloudfront.tf):
+  // REACT_APP_ENV=lambda-test npm start. Goes at the cutover, with api-next itself.
+  'lambda-test': { apiBase: 'https://api-next.baluteye.com' },
 };
 
 if (!CONFIG[ENV]) {
-  throw new Error(`Unknown REACT_APP_ENV "${ENV}" (expected local-dev or aws-prod)`);
+  throw new Error(`Unknown REACT_APP_ENV "${ENV}" (expected local-dev, aws-prod or lambda-test)`);
 }
 
 export const APP_ENV = ENV;
