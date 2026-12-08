@@ -14,6 +14,7 @@ import matrixTR from './assets/background-matrix-tr.jpg';
 const BG_VARIANTS = [matrixTL, matrixTR];
 
 // Server endpoints; the host comes from the active environment (see config.js).
+const UPLOAD_URL = `${apiBase}/practice/upload`;
 const READ_URL = `${apiBase}/practice/read`;
 const ACCEPT_URL = `${apiBase}/practice/accept`;
 const DECLINE_URL = `${apiBase}/practice/decline`;
@@ -779,23 +780,42 @@ function App() {
 
     // The ORIGINAL bytes go up, in whatever format the file picker handed us -- the
     // canvas re-encode above only feeds the preview. The server reads anything Pillow
-    // decodes (JPEG, PNG, WebP, TIFF, ...), so the .jpg filename here is cosmetic and
-    // the blob keeps its own type. HEIC is the exception the server rejects, but iOS
-    // converts those to JPEG at the picker, so phone photos arrive readable.
-    const formData = new FormData();
+    // decodes (JPEG, PNG, WebP, TIFF, ...), and the blob keeps its own type. HEIC is
+    // the exception the server rejects, but iOS converts those to JPEG at the picker,
+    // so phone photos arrive readable.
+    //
+    // Two steps since 2026-12-07, as the Tournament tab uploads: /upload gives the
+    // read an id and a URL, the photo goes straight to storage (S3 in prod) with a
+    // PUT, and /read then reads it by id. No photo passes through the API.
     const blob = dataURLtoBlob(image);
-    formData.append('file', blob, 'image.jpg');
-    // Practice is for signed-in members (the button below asks for a sign-in first),
-    // and the member's settings ride along with every read.
-    formData.append('settings', JSON.stringify(settings));
-    formData.append('variant', variant);
 
     try {
-      const response = await fetch(READ_URL, {
+      const uploadForm = new FormData();
+      uploadForm.append('content_type', blob.type || 'image/jpeg');
+      let response = await fetch(UPLOAD_URL, {
         method: 'POST',
-        body: formData,
+        body: uploadForm,
         headers: authHeaders(),
       });
+      if (response.ok) {
+        const { id, upload } = await response.json();
+        const put = await fetch(upload.url, { method: upload.method, headers: upload.headers, body: blob });
+        if (!put.ok) {
+          setStatus(`The photo upload failed (status ${put.status}). Please try again.`);
+          return;
+        }
+        // Practice is for signed-in members (the button below asks for a sign-in
+        // first), and the member's settings ride along with every read.
+        const formData = new FormData();
+        formData.append('id', id);
+        formData.append('settings', JSON.stringify(settings));
+        formData.append('variant', variant);
+        response = await fetch(READ_URL, {
+          method: 'POST',
+          body: formData,
+          headers: authHeaders(),
+        });
+      }
 
       if (sessionRefused(response)) {
         sessionExpired();
